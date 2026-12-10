@@ -1,0 +1,23 @@
+# Swift Package Manager & Build Outputs
+.build/
+.swiftpm/
+Package.resolved
+
+# Packaged macOS App Bundle (built via ./scripts/build_app.sh)
+Mac Medic.app/
+*.app/
+*.dmg
+*.pkg
+
+# Xcode & IDE
+*.xcodeproj/
+*.xcworkspace/
+DerivedData/
+xcuserdata/
+.vscode/
+
+# macOS Metadata
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
