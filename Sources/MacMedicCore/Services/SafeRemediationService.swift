@@ -18,32 +18,60 @@ public struct TrashOperationResult: Equatable {
 public final class SafeRemediationService {
     public init() {}
 
-    public static func isSafeToTrash(_ url: URL, homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
-        let rawStd = url.standardizedFileURL
-        let std = rawStd.resolvingSymlinksInPath()
-        let rawPath = rawStd.path
-        let path = std.path
-        let homePath = homeDirectory.standardizedFileURL.resolvingSymlinksInPath().path
+    private static func canonicalPath(for url: URL) -> String {
+        var normalized = url.path.precomposedStringWithCanonicalMapping.lowercased()
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+        return normalized
+    }
 
-        // Never uninstall Mac Medic itself
-        let rawLower = rawPath.lowercased()
-        let pathLower = path.lowercased()
-        if rawStd.lastPathComponent.lowercased() == "mac medic.app"
-            || std.lastPathComponent.lowercased() == "mac medic.app"
-            || rawLower.hasSuffix("/mac medic.app")
-            || pathLower.hasSuffix("/mac medic.app")
-            || rawLower.contains("/mac medic.app/")
-            || pathLower.contains("/mac medic.app/") {
-            return false
+    public static func isSafeToTrash(
+        _ url: URL,
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        appBundleURL: URL = Bundle.main.bundleURL
+    ) -> Bool {
+        let rawStd = url.standardizedFileURL
+        let resolvedStd = rawStd.resolvingSymlinksInPath()
+        let rawPath = canonicalPath(for: rawStd)
+        let resolvedPath = canonicalPath(for: resolvedStd)
+        let candidatePaths = rawPath == resolvedPath ? [rawPath] : [rawPath, resolvedPath]
+
+        let rawHome = homeDirectory.standardizedFileURL
+        let resolvedHome = rawHome.resolvingSymlinksInPath()
+        let rawHomePath = canonicalPath(for: rawHome)
+        let resolvedHomePath = canonicalPath(for: resolvedHome)
+        let homePaths = rawHomePath == resolvedHomePath ? [rawHomePath] : [rawHomePath, resolvedHomePath]
+
+        // Never uninstall the running application bundle or Mac Medic itself
+        let rawBundle = appBundleURL.standardizedFileURL
+        let resolvedBundle = rawBundle.resolvingSymlinksInPath()
+        let rawBundlePath = canonicalPath(for: rawBundle)
+        let resolvedBundlePath = canonicalPath(for: resolvedBundle)
+        let bundlePaths = rawBundlePath == resolvedBundlePath ? [rawBundlePath] : [rawBundlePath, resolvedBundlePath]
+
+        for bundlePath in bundlePaths where !bundlePath.isEmpty && bundlePath != "/" {
+            let bundlePrefix = "\(bundlePath)/"
+            for candidatePath in candidatePaths {
+                if candidatePath == bundlePath || candidatePath.hasPrefix(bundlePrefix) {
+                    return false
+                }
+            }
         }
 
-        let forbiddenExact: Set<String> = [
+        for candidatePath in candidatePaths {
+            if candidatePath.split(separator: "/").contains("mac medic.app") {
+                return false
+            }
+        }
+
+        var forbiddenExact: Set<String> = [
             "/",
-            "/System",
-            "/Library",
-            "/Applications",
-            "/Applications/Utilities",
-            "/Users",
+            "/system",
+            "/library",
+            "/applications",
+            "/applications/utilities",
+            "/users",
             "/usr",
             "/bin",
             "/sbin",
@@ -51,68 +79,83 @@ public final class SafeRemediationService {
             "/private",
             "/private/etc",
             "/private/var",
-            "/var",
-            homePath,
-            "\(homePath)/Applications",
-            "\(homePath)/Desktop",
-            "\(homePath)/Documents",
-            "\(homePath)/Downloads",
-            "\(homePath)/Pictures",
-            "\(homePath)/Music",
-            "\(homePath)/Movies",
-            "\(homePath)/Public",
-            "\(homePath)/Library",
-            "\(homePath)/Library/Caches",
-            "\(homePath)/Library/Application Support",
-            "\(homePath)/Library/Containers",
-            "\(homePath)/Library/Group Containers",
-            "\(homePath)/Library/HTTPStorages",
-            "\(homePath)/Library/WebKit",
-            "\(homePath)/Library/Preferences",
-            "\(homePath)/Library/Saved Application State",
-            "\(homePath)/Library/Logs",
-            "\(homePath)/Library/LaunchAgents",
-            "\(homePath)/Library/Keychains",
-            "\(homePath)/Library/Mail",
-            "\(homePath)/Library/Messages",
-            "\(homePath)/Library/Safari",
-            "\(homePath)/.ssh",
-            "\(homePath)/.gnupg"
+            "/var"
         ]
 
-        if forbiddenExact.contains(path) || forbiddenExact.contains(rawPath) {
-            return false
-        }
-
-        let forbiddenPrefixes = [
-            "/System/",
-            "/Applications/Utilities/",
+        var forbiddenPrefixes: [String] = [
+            "/system/",
+            "/applications/utilities/",
             "/usr/",
             "/bin/",
             "/sbin/",
             "/private/etc/",
-            "/etc/",
-            "\(homePath)/Library/Keychains/",
-            "\(homePath)/Library/Mail/",
-            "\(homePath)/Library/Messages/",
-            "\(homePath)/Library/Safari/",
-            "\(homePath)/.ssh/",
-            "\(homePath)/.gnupg/"
+            "/etc/"
         ]
-        for prefix in forbiddenPrefixes {
-            if path.hasPrefix(prefix) || rawPath.hasPrefix(prefix) {
+
+        for homePath in homePaths {
+            let homePrefix = homePath == "/" ? "" : homePath
+            forbiddenExact.formUnion([
+                homePath,
+                "\(homePrefix)/applications",
+                "\(homePrefix)/desktop",
+                "\(homePrefix)/documents",
+                "\(homePrefix)/downloads",
+                "\(homePrefix)/pictures",
+                "\(homePrefix)/music",
+                "\(homePrefix)/movies",
+                "\(homePrefix)/public",
+                "\(homePrefix)/library",
+                "\(homePrefix)/library/caches",
+                "\(homePrefix)/library/application support",
+                "\(homePrefix)/library/containers",
+                "\(homePrefix)/library/group containers",
+                "\(homePrefix)/library/httpstorages",
+                "\(homePrefix)/library/webkit",
+                "\(homePrefix)/library/preferences",
+                "\(homePrefix)/library/saved application state",
+                "\(homePrefix)/library/logs",
+                "\(homePrefix)/library/launchagents",
+                "\(homePrefix)/library/keychains",
+                "\(homePrefix)/library/mail",
+                "\(homePrefix)/library/messages",
+                "\(homePrefix)/library/safari",
+                "\(homePrefix)/.ssh",
+                "\(homePrefix)/.gnupg"
+            ])
+
+            forbiddenPrefixes.append(contentsOf: [
+                "\(homePrefix)/library/keychains/",
+                "\(homePrefix)/library/mail/",
+                "\(homePrefix)/library/messages/",
+                "\(homePrefix)/library/safari/",
+                "\(homePrefix)/.ssh/",
+                "\(homePrefix)/.gnupg/"
+            ])
+        }
+
+        for candidatePath in candidatePaths {
+            if forbiddenExact.contains(candidatePath) {
+                return false
+            }
+            for prefix in forbiddenPrefixes where candidatePath.hasPrefix(prefix) {
                 return false
             }
         }
 
-        // Never trash critical com.apple.* files inside ~/Library
-        if path.hasPrefix("\(homePath)/Library/") {
-            let lastName = std.lastPathComponent.lowercased()
-            if lastName.hasPrefix("com.apple.")
-                || lastName.hasPrefix("group.com.apple.")
-                || lastName == "cloudkit"
-                || lastName == "keychains" {
-                return false
+        // Never trash critical Apple / CloudKit / Keychains trees or descendants inside ~/Library
+        for homePath in homePaths {
+            let homePrefix = homePath == "/" ? "" : homePath
+            let libraryPrefix = "\(homePrefix)/library/"
+            for candidatePath in candidatePaths where candidatePath.hasPrefix(libraryPrefix) {
+                let relativePath = candidatePath.dropFirst(libraryPrefix.count)
+                for component in relativePath.split(separator: "/") {
+                    if component.hasPrefix("com.apple.")
+                        || component.hasPrefix("group.com.apple.")
+                        || component == "cloudkit"
+                        || component == "keychains" {
+                        return false
+                    }
+                }
             }
         }
 

@@ -234,11 +234,63 @@ runSuite("7. SafeRemediationService & Process protection guardrails") {
         fakeHome.appendingPathComponent("Desktop"),
         fakeHome.appendingPathComponent("Library"),
         fakeHome.appendingPathComponent("Library/Caches/com.apple.Safari"),
-        fakeHome.appendingPathComponent(".ssh/id_ed25519")
+        fakeHome.appendingPathComponent("Library/Caches/com.apple.Safari/Cache.db"),
+        fakeHome.appendingPathComponent("Library/Containers/com.apple.Safari/Data"),
+        fakeHome.appendingPathComponent("Library/Group Containers/group.com.apple.notes/NoteStore.sqlite"),
+        fakeHome.appendingPathComponent("Library/Application Support/CloudKit/Records"),
+        fakeHome.appendingPathComponent("library/keychains/login.keychain-db"),
+        fakeHome.appendingPathComponent("LIBRARY/Mail/V10"),
+        fakeHome.appendingPathComponent(".ssh/id_ed25519"),
+        fakeHome.appendingPathComponent(".SSH/id_ed25519"),
+        URL(fileURLWithPath: "/system/Library/CoreServices/Finder.app"),
+        URL(fileURLWithPath: "/SYSTEM"),
+        fakeHome.appendingPathComponent("LIBRARY/Containers/COM.APPLE.Safari/Data")
     ]
     for url in forbidden {
         expect(!SafeRemediationService.isSafeToTrash(url, homeDirectory: fakeHome), "Forbidden path mistakenly allowed: \(url.path)")
     }
+
+    // Dynamic running bundle self-protection (exact, descendant, case-variant, and renamed bundle)
+    let selfBundle = Bundle.main.bundleURL
+    expect(!SafeRemediationService.isSafeToTrash(selfBundle, homeDirectory: fakeHome), "Running Bundle.main.bundleURL must be protected")
+    expect(
+        !SafeRemediationService.isSafeToTrash(selfBundle.appendingPathComponent("Contents/MacOS/MacMedicApp"), homeDirectory: fakeHome),
+        "Descendant inside running Bundle.main.bundleURL must be protected"
+    )
+    expect(
+        !SafeRemediationService.isSafeToTrash(URL(fileURLWithPath: selfBundle.path.uppercased()), homeDirectory: fakeHome),
+        "Case-variant running Bundle.main.bundleURL must be protected"
+    )
+
+    let renamedBundle = URL(fileURLWithPath: "/Applications/Renamed Utility.app")
+    expect(
+        !SafeRemediationService.isSafeToTrash(renamedBundle, homeDirectory: fakeHome, appBundleURL: renamedBundle),
+        "Renamed running bundle must be protected"
+    )
+    expect(
+        !SafeRemediationService.isSafeToTrash(
+            renamedBundle.appendingPathComponent("Contents/MacOS/MacMedicApp"),
+            homeDirectory: fakeHome,
+            appBundleURL: renamedBundle
+        ),
+        "Descendant inside renamed running bundle must be protected"
+    )
+    expect(
+        !SafeRemediationService.isSafeToTrash(
+            URL(fileURLWithPath: "/applications/renamed utility.app/contents/info.plist"),
+            homeDirectory: fakeHome,
+            appBundleURL: renamedBundle
+        ),
+        "Mixed-case descendant inside renamed running bundle must be protected"
+    )
+    expect(
+        SafeRemediationService.isSafeToTrash(
+            URL(fileURLWithPath: "/Applications/ThirdParty.app"),
+            homeDirectory: fakeHome,
+            appBundleURL: renamedBundle
+        ),
+        "Unrelated third-party app should remain allowed with renamed running bundle"
+    )
 
     let safeFile = fakeHome.appendingPathComponent("Downloads/OldInstaller.dmg")
     expect(SafeRemediationService.isSafeToTrash(safeFile, homeDirectory: fakeHome), "Safe download file should be allowed")
@@ -451,6 +503,32 @@ runSuite("10. QA E2E storage scanner, symlink loop safety, guardrails & shortcut
         expect(res.largeFiles.contains(where: { $0.name == "TestInstaller.dmg" && $0.isInstaller }), "Expected TestInstaller.dmg flagged as large installer")
         expect(res.root.children.contains(where: { $0.name == "Sample.app" && $0.isPackage && $0.children.isEmpty }), "Expected Sample.app collapsed as single leaf package node")
     }
+
+    // Real filesystem symlink guardrail verification (symlinks into or inside protected trees)
+    let symlinkHome = URL(fileURLWithPath: "/tmp/MacMedicSymlinkQA_\(UUID().uuidString)", isDirectory: true)
+    defer { try? fm.removeItem(at: symlinkHome) }
+    try! fm.createDirectory(at: symlinkHome.appendingPathComponent("Downloads"), withIntermediateDirectories: true)
+    try! fm.createDirectory(at: symlinkHome.appendingPathComponent("Library/Keychains"), withIntermediateDirectories: true)
+    try! fm.createDirectory(at: symlinkHome.appendingPathComponent("Library/Containers/com.apple.Safari"), withIntermediateDirectories: true)
+
+    let safeDownload = symlinkHome.appendingPathComponent("Downloads/SafeFile.dmg")
+    let protectedKeychain = symlinkHome.appendingPathComponent("Library/Keychains/login.keychain-db")
+    let protectedContainerData = symlinkHome.appendingPathComponent("Library/Containers/com.apple.Safari/Data")
+    try! Data("ok".utf8).write(to: safeDownload)
+    try! Data("secret".utf8).write(to: protectedKeychain)
+    try! Data("safari".utf8).write(to: protectedContainerData)
+
+    let linkToKeychain = symlinkHome.appendingPathComponent("Downloads/link_to_keychain")
+    let linkToAppleContainer = symlinkHome.appendingPathComponent("Downloads/link_to_apple_container")
+    let linkInsideKeychain = symlinkHome.appendingPathComponent("Library/Keychains/link_to_download")
+    try! fm.createSymbolicLink(at: linkToKeychain, withDestinationURL: protectedKeychain)
+    try! fm.createSymbolicLink(at: linkToAppleContainer, withDestinationURL: protectedContainerData)
+    try! fm.createSymbolicLink(at: linkInsideKeychain, withDestinationURL: safeDownload)
+
+    expect(SafeRemediationService.isSafeToTrash(safeDownload, homeDirectory: symlinkHome), "Direct safe download file should be allowed")
+    expect(!SafeRemediationService.isSafeToTrash(linkToKeychain, homeDirectory: symlinkHome), "Symlink pointing to ~/Library/Keychains must be blocked")
+    expect(!SafeRemediationService.isSafeToTrash(linkToAppleContainer, homeDirectory: symlinkHome), "Symlink pointing to Apple container descendant must be blocked")
+    expect(!SafeRemediationService.isSafeToTrash(linkInsideKeychain, homeDirectory: symlinkHome), "Symlink residing inside ~/Library/Keychains must be blocked")
 }
 
 if failures.isEmpty {
