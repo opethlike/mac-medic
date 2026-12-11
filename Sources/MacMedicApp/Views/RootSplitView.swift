@@ -349,7 +349,8 @@ private struct SidebarNavRow: View {
                 }
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusMD))
+        .medicSelectable(isSelected: isSelected)
         .onHover { hover.isHovered = $0 }
     }
 }
@@ -573,8 +574,11 @@ struct MedicToastBanner: View {
                 Image(systemName: "xmark")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(MedicTheme.textSecondary)
+                    .padding(4)
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MedicFocusableButtonStyle(isCapsule: true))
+            .accessibilityLabel("Dismiss notification")
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)

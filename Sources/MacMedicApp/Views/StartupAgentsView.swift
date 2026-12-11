@@ -127,7 +127,8 @@ struct StartupAgentsView: View {
                         .fill(active ? MedicTheme.panelBG : Color.clear)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM + 1))
+        .medicSelectable(isSelected: active)
     }
 
     private func metricTag(_ label: String, _ value: String, _ color: Color) -> some View {
@@ -371,10 +372,14 @@ private struct StartupTactileToggle: View {
                         .padding(3)
                 }
             }
-            .contentShape(Rectangle())
+            .padding(.horizontal, 3)
+            .padding(.vertical, 2)
+            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(isCapsule: true))
         .animation(.spring(response: 0.22, dampingFraction: 0.8), value: isOn)
+        .medicSelectable(isSelected: isOn)
         .accessibilityLabel(isOn ? "Enabled at login" : "Disabled at login")
+        .accessibilityValue(isOn ? "On" : "Off")
     }
 }

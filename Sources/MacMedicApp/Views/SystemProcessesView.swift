@@ -199,7 +199,8 @@ struct SystemProcessesView: View {
                     .strokeBorder(active ? MedicTheme.hairline : Color.clear, lineWidth: 1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusMD))
+        .medicSelectable(isSelected: active)
     }
 
     // MARK: - Running Apps & Memory Stage
@@ -423,36 +424,8 @@ struct SystemProcessesView: View {
 
     private var filterToolbar: some View {
         HStack(spacing: 10) {
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(MedicTheme.textSecondary)
-                TextField("Search apps or processes…", text: $store.processSearch)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(MedicTheme.textPrimary)
-                if !store.processSearch.isEmpty {
-                    Button {
-                        store.processSearch = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(MedicTheme.textSecondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .frame(width: 230)
-            .background(
-                RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
-                    .fill(MedicTheme.surfaceBG)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
-                    .strokeBorder(MedicTheme.hairline, lineWidth: 1)
-            )
+            MedicSearchField("Search apps or processes…", text: $store.processSearch)
+                .frame(width: 230)
 
             HStack(spacing: 2) {
                 ForEach(ProcessFilterMode.allCases) { mode in
@@ -472,7 +445,8 @@ struct SystemProcessesView: View {
                                     .fill(active ? MedicTheme.panelBG : Color.clear)
                             )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM + 1))
+                    .medicSelectable(isSelected: active)
                 }
             }
             .padding(3)
@@ -530,7 +504,8 @@ struct SystemProcessesView: View {
                         )
                 )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MedicFocusableButtonStyle(isCapsule: true))
+            .medicSelectable(isSelected: store.showAllBackgroundProcesses)
         }
     }
 
@@ -580,8 +555,13 @@ struct SystemProcessesView: View {
             }
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(isSorted ? MedicTheme.emerald : MedicTheme.textSecondary)
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM))
+        .medicSelectable(isSelected: isSorted)
+        .accessibilityValue(isSorted ? "Sorted" : "")
     }
 
     private func processRow(_ proc: ProcessRecord) -> some View {
@@ -673,7 +653,8 @@ struct SystemProcessesView: View {
                 }
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM))
+            .medicSelectable(isSelected: isSelected)
         }
         .padding(.horizontal, 18)
         .padding(.vertical, 9)

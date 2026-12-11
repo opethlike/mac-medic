@@ -3,6 +3,7 @@ import MacMedicCore
 
 struct ApplicationsDoctorView: View {
     @ObservedObject var store: MedicStore
+    @FocusState private var focusedAppID: String?
 
     private var filteredApps: [InstalledAppFootprint] {
         let q = store.appSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -99,35 +100,8 @@ struct ApplicationsDoctorView: View {
                 )
 
                 if store.appsTabIndex == 0 {
-                    HStack(spacing: 7) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(MedicTheme.textSecondary)
-                        TextField("Search apps…", text: $store.appSearch)
-                            .textFieldStyle(.plain)
-                            .font(.system(size: 12.5))
-                        if !store.appSearch.isEmpty {
-                            Button {
-                                store.appSearch = ""
-                            } label: {
-                                Image(systemName: "xmark.circle.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(MedicTheme.textSecondary)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .frame(minWidth: 130, idealWidth: 190, maxWidth: 210)
-                    .background(
-                        RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
-                            .fill(MedicTheme.surfaceBG.opacity(0.85))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
-                            .strokeBorder(MedicTheme.hairline, lineWidth: 1)
-                    )
+                    MedicSearchField("Search apps…", text: $store.appSearch, fillOpacity: 0.85)
+                        .frame(minWidth: 130, idealWidth: 190, maxWidth: 210)
                 }
 
                 Spacer()
@@ -216,7 +190,8 @@ struct ApplicationsDoctorView: View {
                     .strokeBorder(active ? accentColor.opacity(0.45) : MedicTheme.hairline, lineWidth: 1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(isCapsule: true))
+        .medicSelectable(isSelected: active)
     }
 
     private func tabButton(_ title: String, index: Int, highlightWarn: Bool = false) -> some View {
@@ -245,7 +220,8 @@ struct ApplicationsDoctorView: View {
                     .strokeBorder(active ? MedicTheme.specularTop : Color.clear, lineWidth: 1)
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM + 1))
+        .medicSelectable(isSelected: active)
     }
 
     // MARK: - Master-Detail Uninstaller Workbench
@@ -276,13 +252,23 @@ struct ApplicationsDoctorView: View {
                         }
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ScrollView {
-                            LazyVStack(spacing: 8) {
-                                ForEach(filteredApps) { app in
-                                    appMasterRow(app, maxBytes: maxAppSize)
+                        ScrollViewReader { proxy in
+                            ScrollView {
+                                LazyVStack(spacing: 8) {
+                                    ForEach(filteredApps) { app in
+                                        appMasterRow(app, maxBytes: maxAppSize)
+                                            .id(app.id)
+                                    }
+                                }
+                                .padding(16)
+                            }
+                            .onChange(of: focusedAppID) { _, newID in
+                                if let newID {
+                                    withAnimation(.easeOut(duration: 0.12)) {
+                                        proxy.scrollTo(newID)
+                                    }
                                 }
                             }
-                            .padding(16)
                         }
                     }
                 }
@@ -342,77 +328,98 @@ struct ApplicationsDoctorView: View {
                 }
             }
 
-            AppIconView(path: app.bundleURL.path, fallbackSymbol: "app.fill", size: 36)
+            Button {
+                store.selectAppForInspection(app)
+            } label: {
+                HStack(spacing: 12) {
+                    AppIconView(path: app.bundleURL.path, fallbackSymbol: "app.fill", size: 36)
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 7) {
-                    Text(app.name)
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(MedicTheme.textPrimary)
-                        .lineLimit(1)
-                        .frame(minWidth: 96, alignment: .leading)
-                        .layoutPriority(2)
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 7) {
+                            Text(app.name)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(MedicTheme.textPrimary)
+                                .lineLimit(1)
+                                .frame(minWidth: 96, alignment: .leading)
+                                .layoutPriority(2)
 
-                    Text("v\(app.version)")
-                        .font(.system(size: 11))
+                            Text("v\(app.version)")
+                                .font(.system(size: 11))
+                                .monospacedDigit()
+                                .foregroundStyle(MedicTheme.textSecondary)
+                                .lineLimit(1)
+
+                            if let days = app.daysSinceOpened, days >= 90 {
+                                badgePill("Unused \(days)d", color: MedicTheme.amber)
+                            }
+
+                            if app.architecture == .intelRosetta {
+                                badgePill("Intel · Slow", color: MedicTheme.coral)
+                            }
+                        }
+
+                        // Stacked Footprint Bar
+                        GeometryReader { geo in
+                            let barWidth = max(14, geo.size.width * CGFloat(scale))
+                            HStack(spacing: 1.5) {
+                                if bundleShare > 0.005 {
+                                    Rectangle().fill(MedicTheme.cyan).frame(width: max(3, barWidth * CGFloat(bundleShare)))
+                                }
+                                if supportShare > 0.005 {
+                                    Rectangle().fill(dataColor).frame(width: max(3, barWidth * CGFloat(supportShare)))
+                                }
+                                if cacheShare > 0.005 {
+                                    Rectangle().fill(MedicTheme.amber).frame(width: max(3, barWidth * CGFloat(cacheShare)))
+                                }
+                                Spacer(minLength: 0)
+                            }
+                            .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
+                        }
+                        .frame(height: 6)
+
+                        HStack(spacing: 10) {
+                            Text("App \(ByteFormatterHelper.formatBytes(app.appBundleBytes))")
+                            Text("Data \(ByteFormatterHelper.formatBytes(app.supportAndContainerBytes))")
+                            Text("Cache \(ByteFormatterHelper.formatBytes(app.cacheBytes))")
+                                .foregroundStyle(app.cacheBytes >= 500_000_000 ? MedicTheme.amber : MedicTheme.textSecondary)
+                            if !app.associatedFiles.isEmpty {
+                                Text("· \(app.associatedFiles.count) items")
+                            }
+                        }
+                        .font(.system(size: 10.5))
                         .monospacedDigit()
                         .foregroundStyle(MedicTheme.textSecondary)
                         .lineLimit(1)
-
-                    if let days = app.daysSinceOpened, days >= 90 {
-                        badgePill("Unused \(days)d", color: MedicTheme.amber)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if app.architecture == .intelRosetta {
-                        badgePill("Intel · Slow", color: MedicTheme.coral)
+                    VStack(alignment: .trailing, spacing: 3) {
+                        Text(ByteFormatterHelper.formatBytes(app.totalBytes))
+                            .font(.system(size: 13.5, weight: .bold))
+                            .monospacedDigit()
+                            .foregroundStyle(MedicTheme.textPrimary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(isInspected ? MedicTheme.medicalRed : MedicTheme.textSecondary.opacity(0.45))
                     }
+                    .frame(width: 78, alignment: .trailing)
                 }
-
-                // Stacked Footprint Bar
-                GeometryReader { geo in
-                    let barWidth = max(14, geo.size.width * CGFloat(scale))
-                    HStack(spacing: 1.5) {
-                        if bundleShare > 0.005 {
-                            Rectangle().fill(MedicTheme.cyan).frame(width: max(3, barWidth * CGFloat(bundleShare)))
-                        }
-                        if supportShare > 0.005 {
-                            Rectangle().fill(dataColor).frame(width: max(3, barWidth * CGFloat(supportShare)))
-                        }
-                        if cacheShare > 0.005 {
-                            Rectangle().fill(MedicTheme.amber).frame(width: max(3, barWidth * CGFloat(cacheShare)))
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .clipShape(RoundedRectangle(cornerRadius: 3, style: .continuous))
-                }
-                .frame(height: 6)
-
-                HStack(spacing: 10) {
-                    Text("App \(ByteFormatterHelper.formatBytes(app.appBundleBytes))")
-                    Text("Data \(ByteFormatterHelper.formatBytes(app.supportAndContainerBytes))")
-                    Text("Cache \(ByteFormatterHelper.formatBytes(app.cacheBytes))")
-                        .foregroundStyle(app.cacheBytes >= 500_000_000 ? MedicTheme.amber : MedicTheme.textSecondary)
-                    if !app.associatedFiles.isEmpty {
-                        Text("· \(app.associatedFiles.count) items")
-                    }
-                }
-                .font(.system(size: 10.5))
-                .monospacedDigit()
-                .foregroundStyle(MedicTheme.textSecondary)
-                .lineLimit(1)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-
-            VStack(alignment: .trailing, spacing: 3) {
-                Text(ByteFormatterHelper.formatBytes(app.totalBytes))
-                    .font(.system(size: 13.5, weight: .bold))
-                    .monospacedDigit()
-                    .foregroundStyle(MedicTheme.textPrimary)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(isInspected ? MedicTheme.medicalRed : MedicTheme.textSecondary.opacity(0.45))
+            .buttonStyle(
+                MedicFocusableButtonStyle(
+                    cornerRadius: MedicTheme.radiusMD,
+                    isExternallyFocused: focusedAppID == app.id
+                )
+            )
+            .focused($focusedAppID, equals: app.id)
+            .medicSelectable(isSelected: isInspected)
+            .onKeyPress(.upArrow) {
+                moveAppSelection(by: -1, from: app.id)
             }
-            .frame(width: 78, alignment: .trailing)
+            .onKeyPress(.downArrow) {
+                moveAppSelection(by: 1, from: app.id)
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -439,10 +446,21 @@ struct ApplicationsDoctorView: View {
                     lineWidth: isInspected ? 1.2 : 1
                 )
         )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.selectAppForInspection(app)
+    }
+
+    private func moveAppSelection(by delta: Int, from currentID: String) -> KeyPress.Result {
+        let apps = filteredApps
+        guard let currentIndex = apps.firstIndex(where: { $0.id == currentID }) else {
+            return .ignored
         }
+        let nextIndex = currentIndex + delta
+        guard apps.indices.contains(nextIndex) else {
+            return .handled
+        }
+        let nextApp = apps[nextIndex]
+        store.selectAppForInspection(nextApp)
+        focusedAppID = nextApp.id
+        return .handled
     }
 
     // MARK: - Right-Hand Uninstaller Inspector
@@ -516,8 +534,11 @@ struct ApplicationsDoctorView: View {
                         Text(allChecked ? "Uncheck All" : "Check All")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(MedicTheme.cyan)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM))
                 }
             }
             .padding(18)
@@ -663,7 +684,8 @@ struct ApplicationsDoctorView: View {
                 .padding(.vertical, 9)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusMD + 2))
+            .medicDisclosure(isExpanded: !isCollapsed)
 
             if !isCollapsed {
                 Rectangle()
@@ -710,8 +732,11 @@ struct ApplicationsDoctorView: View {
                                 Image(systemName: "arrow.up.forward.square")
                                     .font(.system(size: 11.5))
                                     .foregroundStyle(MedicTheme.textSecondary)
+                                    .padding(3)
+                                    .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM))
+                            .accessibilityLabel("Reveal \(file.url.lastPathComponent) in Finder")
                             .help("Reveal in Finder")
                         }
                         .padding(.horizontal, 12)

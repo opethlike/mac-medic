@@ -1099,7 +1099,7 @@ struct SunburstCanvasView: View {
                                 )
                         )
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MedicFocusableButtonStyle(isCapsule: true))
                     .padding(.top, 2)
                 }
             }
@@ -1402,7 +1402,8 @@ struct StorageCategorySpectrumView: View {
                                                         .strokeBorder(isSelected ? color.opacity(0.55) : MedicTheme.hairline, lineWidth: 1)
                                                 )
                                             }
-                                            .buttonStyle(.plain)
+                                            .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM + 1))
+                                            .medicSelectable(isSelected: isSelected)
                                         }
                                     }
                                 }
@@ -1532,8 +1533,12 @@ struct StorageLargeFilesView: View {
                             .font(.system(size: 12, weight: .medium))
                             .foregroundStyle(store.largeFilesStaleOnly ? MedicTheme.amber : MedicTheme.textPrimary)
                             .lineLimit(1)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 2)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM))
+                    .medicSelectable(isSelected: store.largeFilesStaleOnly)
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 5)
@@ -2168,8 +2173,11 @@ private struct CleanupBasketChip: View {
                         .foregroundStyle(MedicTheme.textSecondary)
                         .lineLimit(1)
                 }
+                .padding(.horizontal, 4)
+                .padding(.vertical, 2)
+                .contentShape(Capsule())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MedicFocusableButtonStyle(isCapsule: true))
 
             Button(action: onRemove) {
                 Image(systemName: "xmark")
@@ -2177,8 +2185,10 @@ private struct CleanupBasketChip: View {
                     .foregroundStyle(MedicTheme.textSecondary)
                     .frame(width: 16, height: 16)
                     .background(Circle().fill(Color.white.opacity(hover.isHovered ? 0.12 : 0.05)))
+                    .contentShape(Circle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(MedicFocusableButtonStyle(isCapsule: true))
+            .accessibilityLabel("Remove \(item.name) from Cleanup Basket")
             .help("Remove from Cleanup Basket")
         }
         .padding(.leading, 9)
@@ -2252,7 +2262,8 @@ private struct StorageStudioPillButton: View {
                     )
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusMD))
+        .medicSelectable(isSelected: isActive)
         .onHover { hover.isHovered = $0 }
     }
 }
@@ -2314,7 +2325,8 @@ private struct StorageModeTabPill: View {
             )
             .shadow(color: isActive ? Color.black.opacity(0.22) : .clear, radius: 3, x: 0, y: 1)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusMD - 1))
+        .medicSelectable(isSelected: isActive)
         .onHover { hover.isHovered = $0 }
     }
 }
@@ -2346,7 +2358,8 @@ private struct StorageBreadcrumbPill: View {
                     .fill(isCurrent ? MedicTheme.surfaceBG.opacity(0.85) : (hover.isHovered ? MedicTheme.surfaceBG.opacity(0.55) : Color.clear))
             )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusSM + 1))
+        .medicSelectable(isSelected: isCurrent)
         .onHover { hover.isHovered = $0 }
     }
 }
@@ -2388,7 +2401,8 @@ private struct StorageIconButton: View {
                         .strokeBorder(hover.isHovered ? Color.white.opacity(0.18) : MedicTheme.hairline, lineWidth: 1)
                 )
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusMD))
+        .accessibilityLabel(helpText)
         .help(helpText)
         .onHover { hover.isHovered = $0 }
     }
