@@ -105,18 +105,38 @@ public final class SafeRemediationService {
             }
         }
 
-        // Never trash critical com.apple.* files inside ~/Library
-        if path.hasPrefix("\(homePath)/Library/") {
-            let lastName = std.lastPathComponent.lowercased()
-            if lastName.hasPrefix("com.apple.")
-                || lastName.hasPrefix("group.com.apple.")
-                || lastName == "cloudkit"
-                || lastName == "keychains" {
+        // Never trash critical com.apple.* files or Mac Medic's own data inside ~/Library
+        let rawHomePath = homeDirectory.standardizedFileURL.path
+        if path.hasPrefix("\(homePath)/Library/") || rawPath.hasPrefix("\(rawHomePath)/Library/") {
+            if pathLower.contains("/com.macmedic.app/") || rawLower.contains("/com.macmedic.app/") {
                 return false
+            }
+            let candidateNames = [std.lastPathComponent.lowercased(), rawStd.lastPathComponent.lowercased()]
+            for lastName in candidateNames {
+                if lastName.hasPrefix("com.apple.")
+                    || lastName.hasPrefix("group.com.apple.")
+                    || lastName == "com.macmedic.app"
+                    || lastName.hasPrefix("com.macmedic.app.")
+                    || lastName == "group.com.macmedic.app"
+                    || lastName.hasPrefix("group.com.macmedic.app.")
+                    || lastName.hasSuffix(".com.macmedic.app")
+                    || lastName.contains(".com.macmedic.app.")
+                    || lastName == "cloudkit"
+                    || lastName == "keychains" {
+                    return false
+                }
             }
         }
 
         return true
+    }
+
+    /// Returns true only when a running application's resolved bundle URL matches the targeted `.app` bundle.
+    public static func matchesTargetBundleURL(runningBundleURL: URL?, targetBundleURL: URL) -> Bool {
+        guard let runningBundleURL else { return false }
+        let resolvedRunning = runningBundleURL.standardizedFileURL.resolvingSymlinksInPath().path
+        let resolvedTarget = targetBundleURL.standardizedFileURL.resolvingSymlinksInPath().path
+        return resolvedRunning == resolvedTarget
     }
 
     public func moveItemsToTrash(_ urls: [URL], estimatedSizes: [URL: UInt64] = [:]) -> TrashOperationResult {

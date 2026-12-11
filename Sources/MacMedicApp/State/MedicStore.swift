@@ -27,6 +27,11 @@ enum ProcessSortField: String, CaseIterable {
     case name = "Name"
 }
 
+struct QuitAppTarget: Equatable {
+    let bundleIdentifier: String
+    let bundleURL: URL
+}
+
 struct PendingTrashConfirmation: Identifiable {
     let id = UUID()
     let title: String
@@ -34,7 +39,7 @@ struct PendingTrashConfirmation: Identifiable {
     let urls: [URL]
     let estimatedSizes: [URL: UInt64]
     let totalBytes: UInt64
-    let bundleIDsToQuit: [String]
+    let appsToQuit: [QuitAppTarget]
     let onComplete: () -> Void
 
     init(
@@ -43,7 +48,7 @@ struct PendingTrashConfirmation: Identifiable {
         urls: [URL],
         estimatedSizes: [URL: UInt64],
         totalBytes: UInt64,
-        bundleIDsToQuit: [String] = [],
+        appsToQuit: [QuitAppTarget] = [],
         onComplete: @escaping () -> Void
     ) {
         self.title = title
@@ -51,7 +56,7 @@ struct PendingTrashConfirmation: Identifiable {
         self.urls = urls
         self.estimatedSizes = estimatedSizes
         self.totalBytes = totalBytes
-        self.bundleIDsToQuit = bundleIDsToQuit
+        self.appsToQuit = appsToQuit
         self.onComplete = onComplete
     }
 }
@@ -499,7 +504,9 @@ final class MedicStore: ObservableObject {
         }
 
         let isRunning = !app.bundleIdentifier.isEmpty
-            && !NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleIdentifier).isEmpty
+            && NSRunningApplication.runningApplications(withBundleIdentifier: app.bundleIdentifier).contains {
+                SafeRemediationService.matchesTargetBundleURL(runningBundleURL: $0.bundleURL, targetBundleURL: app.bundleURL)
+            }
         let runningNote = isRunning ? " Mac Medic will quit \(app.name) first, then move" : " Moves"
 
         requestTrash(
@@ -507,7 +514,7 @@ final class MedicStore: ObservableObject {
             explanation: "\(runningNote) \(files.count) associated item\(files.count == 1 ? "" : "s") (app bundle, settings, and support data) to macOS Trash — reversible anytime in Finder.",
             urls: urls,
             estimatedSizes: sizes,
-            bundleIDsToQuit: app.bundleIdentifier.isEmpty ? [] : [app.bundleIdentifier]
+            appsToQuit: app.bundleIdentifier.isEmpty ? [] : [QuitAppTarget(bundleIdentifier: app.bundleIdentifier, bundleURL: app.bundleURL)]
         ) { [weak self] in
             guard let self else { return }
             self.selectedBatchAppIDs.remove(app.id)
@@ -519,7 +526,11 @@ final class MedicStore: ObservableObject {
     }
 
     func promptBatchUninstallSelectedApps() {
-        let targets = installedApps.filter { selectedBatchAppIDs.contains($0.id) && !$0.isAppleSystemApp }
+        let targets = installedApps.filter {
+            selectedBatchAppIDs.contains($0.id)
+                && !$0.isAppleSystemApp
+                && SafeRemediationService.isSafeToTrash($0.bundleURL)
+        }
         guard !targets.isEmpty else {
             showToast("Select one or more third-party apps to uninstall.", isError: true)
             return
@@ -528,11 +539,11 @@ final class MedicStore: ObservableObject {
         var urls: [URL] = []
         var seen: Set<String> = []
         var sizes: [URL: UInt64] = [:]
-        var bundleIDs: [String] = []
+        var appsToQuit: [QuitAppTarget] = []
 
         for app in targets {
             if !app.bundleIdentifier.isEmpty {
-                bundleIDs.append(app.bundleIdentifier)
+                appsToQuit.append(QuitAppTarget(bundleIdentifier: app.bundleIdentifier, bundleURL: app.bundleURL))
             }
             let files = app.associatedFiles.isEmpty
                 ? [AssociatedAppFile(url: app.bundleURL, kind: .appBundle, sizeBytes: app.appBundleBytes)]
@@ -553,7 +564,7 @@ final class MedicStore: ObservableObject {
             explanation: "Quits any running instances and moves \(namesSummary) along with all associated data and caches (\(urls.count) items) to macOS Trash.",
             urls: urls,
             estimatedSizes: sizes,
-            bundleIDsToQuit: bundleIDs
+            appsToQuit: appsToQuit
         ) { [weak self] in
             guard let self else { return }
             self.selectedBatchAppIDs.removeAll()
@@ -563,6 +574,11 @@ final class MedicStore: ObservableObject {
     }
 
     func promptResetApp(_ app: InstalledAppFootprint) {
+        if app.isAppleSystemApp || !SafeRemediationService.isSafeToTrash(app.bundleURL) {
+            showToast("\(app.name) is protected and cannot be reset.", isError: true)
+            return
+        }
+
         let nonBundleFiles: [AssociatedAppFile]
         if !app.associatedFiles.isEmpty {
             nonBundleFiles = app.associatedFiles.filter { $0.kind != .appBundle }
@@ -587,13 +603,18 @@ final class MedicStore: ObservableObject {
             explanation: "Keeps \(app.name) installed in Applications while moving its preferences, app data, and caches (\(nonBundleFiles.count) items) to Trash so it launches like new.",
             urls: urls,
             estimatedSizes: sizes,
-            bundleIDsToQuit: app.bundleIdentifier.isEmpty ? [] : [app.bundleIdentifier]
+            appsToQuit: app.bundleIdentifier.isEmpty ? [] : [QuitAppTarget(bundleIdentifier: app.bundleIdentifier, bundleURL: app.bundleURL)]
         ) { [weak self] in
             Task { await self?.scanApplicationsAndOrphans() }
         }
     }
 
     func promptClearAppCache(_ app: InstalledAppFootprint) {
+        if app.isAppleSystemApp || !SafeRemediationService.isSafeToTrash(app.bundleURL) {
+            showToast("\(app.name) is protected and its caches cannot be cleared.", isError: true)
+            return
+        }
+
         let cacheFiles: [AssociatedAppFile]
         if !app.associatedFiles.isEmpty {
             cacheFiles = app.associatedFiles.filter { $0.kind == .cachesAndLogs }
@@ -813,7 +834,7 @@ final class MedicStore: ObservableObject {
         explanation: String,
         urls: [URL],
         estimatedSizes: [URL: UInt64],
-        bundleIDsToQuit: [String] = [],
+        appsToQuit: [QuitAppTarget] = [],
         onComplete: @escaping () -> Void = {}
     ) {
         let safeURLs = urls.filter { SafeRemediationService.isSafeToTrash($0) }
@@ -828,7 +849,7 @@ final class MedicStore: ObservableObject {
             urls: safeURLs,
             estimatedSizes: estimatedSizes,
             totalBytes: total,
-            bundleIDsToQuit: bundleIDsToQuit,
+            appsToQuit: appsToQuit,
             onComplete: onComplete
         )
     }
@@ -838,11 +859,17 @@ final class MedicStore: ObservableObject {
         pendingTrash = nil
 
         let myPID = ProcessInfo.processInfo.processIdentifier
-        let bundleIDs = req.bundleIDsToQuit.filter { !$0.isEmpty }
+        let targets = req.appsToQuit.filter { !$0.bundleIdentifier.isEmpty }
         var terminatedAny = false
-        for bid in bundleIDs {
-            let running = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
+        for target in targets {
+            let running = NSRunningApplication.runningApplications(withBundleIdentifier: target.bundleIdentifier)
             for app in running where app.processIdentifier != myPID {
+                guard SafeRemediationService.matchesTargetBundleURL(
+                    runningBundleURL: app.bundleURL,
+                    targetBundleURL: target.bundleURL
+                ) else {
+                    continue
+                }
                 app.terminate()
                 terminatedAny = true
             }
@@ -854,9 +881,16 @@ final class MedicStore: ObservableObject {
                 // Poll up to 1.8s so heavier apps finish exiting cleanly before trashing
                 for _ in 0..<12 {
                     try? await Task.sleep(nanoseconds: 150_000_000)
-                    let stillRunning = bundleIDs.contains { bid in
-                        NSRunningApplication.runningApplications(withBundleIdentifier: bid)
-                            .contains { $0.processIdentifier != myPID && !$0.isTerminated }
+                    let stillRunning = targets.contains { target in
+                        NSRunningApplication.runningApplications(withBundleIdentifier: target.bundleIdentifier)
+                            .contains { running in
+                                running.processIdentifier != myPID
+                                    && !running.isTerminated
+                                    && SafeRemediationService.matchesTargetBundleURL(
+                                        runningBundleURL: running.bundleURL,
+                                        targetBundleURL: target.bundleURL
+                                    )
+                            }
                     }
                     if !stillRunning { break }
                 }

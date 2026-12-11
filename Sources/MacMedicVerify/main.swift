@@ -453,8 +453,204 @@ runSuite("10. QA E2E storage scanner, symlink loop safety, guardrails & shortcut
     }
 }
 
+// 11. Strict Bundle ID Validation, Cross-App Exclusion & Bundle URL Verification
+runSuite("11. Bundle ID validation, cross-app ownership exclusion & bundle URL verification") {
+    let fm = FileManager.default
+    let fakeHome = URL(fileURLWithPath: "/Users/testuser")
+
+    // 11a. Reverse-DNS bundle ID validation
+    let validIDs = [
+        "com.vendor.normalapp",
+        "io.my-org.my_app.helper",
+        "com.example.App123"
+    ]
+    for bid in validIDs {
+        expect(AppFootprintService.isValidMatchableBundleID(bid), "Expected valid matchable bundle ID: \(bid)")
+    }
+
+    let invalidIDs = [
+        "",
+        "com",
+        "com.example",
+        "com..app",
+        ".com.example.app",
+        "com.example.app.",
+        "com.example.bad app",
+        "com.example.bad/app",
+        "com.apple",
+        "com.apple.Safari",
+        "com.macmedic.app",
+        "com.macmedic.app.helper",
+        "org.homebrew.tool",
+        "com.microsoft.vscode"
+    ]
+    for bid in invalidIDs {
+        expect(!AppFootprintService.isValidMatchableBundleID(bid), "Expected rejected bundle ID: \(bid)")
+    }
+
+    // 11b. com.macmedic.app ~/Library self-protection
+    let macMedicLibraryTargets: [URL] = [
+        fakeHome.appendingPathComponent("Library/Application Support/com.macmedic.app"),
+        fakeHome.appendingPathComponent("Library/Application Support/com.macmedic.app/state.json"),
+        fakeHome.appendingPathComponent("Library/Preferences/com.macmedic.app.plist"),
+        fakeHome.appendingPathComponent("Library/Caches/com.macmedic.app"),
+        fakeHome.appendingPathComponent("Library/Group Containers/group.com.macmedic.app"),
+        fakeHome.appendingPathComponent("Library/Group Containers/TEAMID.com.macmedic.app"),
+        fakeHome.appendingPathComponent("Library/LaunchAgents/com.macmedic.app.helper.plist")
+    ]
+    for url in macMedicLibraryTargets {
+        expect(!SafeRemediationService.isSafeToTrash(url, homeDirectory: fakeHome), "Mac Medic ~/Library path mistakenly allowed: \(url.path)")
+    }
+
+    // 11c. Running process bundleURL verification
+    let tempHome = URL(fileURLWithPath: "/tmp/MacMedicBundleIDTest_\(UUID().uuidString)", isDirectory: true)
+    defer { try? fm.removeItem(at: tempHome) }
+    let appsDir = tempHome.appendingPathComponent("Applications", isDirectory: true)
+    let libDir = tempHome.appendingPathComponent("Library", isDirectory: true)
+    let supportDir = libDir.appendingPathComponent("Application Support", isDirectory: true)
+    let cachesDir = libDir.appendingPathComponent("Caches", isDirectory: true)
+    let prefsDir = libDir.appendingPathComponent("Preferences", isDirectory: true)
+    let groupDir = libDir.appendingPathComponent("Group Containers", isDirectory: true)
+    let launchAgentsDir = libDir.appendingPathComponent("LaunchAgents", isDirectory: true)
+
+    for dir in [appsDir, supportDir, cachesDir, prefsDir, groupDir, launchAgentsDir] {
+        try! fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+
+    func createDummyApp(fileName: String, bundleID: String, cfBundleName: String) -> URL {
+        let appURL = appsDir.appendingPathComponent(fileName, isDirectory: true)
+        let contentsURL = appURL.appendingPathComponent("Contents", isDirectory: true)
+        try! fm.createDirectory(at: contentsURL, withIntermediateDirectories: true)
+        let plist: [String: Any] = [
+            "CFBundleIdentifier": bundleID,
+            "CFBundleName": cfBundleName,
+            "CFBundleShortVersionString": "1.0"
+        ]
+        let data = try! PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try! data.write(to: contentsURL.appendingPathComponent("Info.plist"))
+        return appURL
+    }
+
+    let broadOneURL = createDummyApp(fileName: "BroadOne.app", bundleID: "com", cfBundleName: "BroadOne")
+    let broadTwoURL = createDummyApp(fileName: "BroadTwo.app", bundleID: "com.example", cfBundleName: "BroadTwo")
+    let collidingAURL = createDummyApp(fileName: "CollidingA.app", bundleID: "com.example.markerapp", cfBundleName: "SharedName")
+    let collidingBURL = createDummyApp(fileName: "CollidingB.app", bundleID: "com.example.markerapp", cfBundleName: "SharedName")
+    let suiteMainURL = createDummyApp(fileName: "SuiteMain.app", bundleID: "com.vendor.suite", cfBundleName: "SuiteMain")
+    let suiteHelperURL = createDummyApp(fileName: "SuiteHelper.app", bundleID: "com.vendor.suite.helper", cfBundleName: "SuiteHelper")
+    let normalAppURL = createDummyApp(fileName: "NormalApp.app", bundleID: "com.vendor.normalapp", cfBundleName: "NormalApp")
+
+    // Verify SafeRemediationService.matchesTargetBundleURL including symlink resolution
+    let symlinkAppURL = tempHome.appendingPathComponent("NormalAppLink.app")
+    try? fm.createSymbolicLink(at: symlinkAppURL, withDestinationURL: normalAppURL)
+    expect(SafeRemediationService.matchesTargetBundleURL(runningBundleURL: normalAppURL, targetBundleURL: normalAppURL), "Identical bundle URLs must match")
+    expect(SafeRemediationService.matchesTargetBundleURL(runningBundleURL: symlinkAppURL, targetBundleURL: normalAppURL), "Symlinked bundle URL to same app must match")
+    expect(!SafeRemediationService.matchesTargetBundleURL(runningBundleURL: collidingBURL, targetBundleURL: collidingAURL), "Different bundle URLs must NOT match")
+    expect(!SafeRemediationService.matchesTargetBundleURL(runningBundleURL: nil, targetBundleURL: normalAppURL), "Nil running bundle URL must NOT match")
+
+    // Marker ~/Library fixtures
+    let markerPayload = Data("marker".utf8)
+    func createDirMarker(_ dir: URL, name: String) {
+        let target = dir.appendingPathComponent(name, isDirectory: true)
+        try! fm.createDirectory(at: target, withIntermediateDirectories: true)
+        try! markerPayload.write(to: target.appendingPathComponent("data.bin"))
+    }
+    func createFileMarker(_ dir: URL, name: String) {
+        try! markerPayload.write(to: dir.appendingPathComponent(name))
+    }
+
+    createDirMarker(supportDir, name: "com.example.markerapp")
+    createDirMarker(supportDir, name: "SharedName")
+    createDirMarker(cachesDir, name: "com.example.markerapp")
+    createFileMarker(prefsDir, name: "com.example.markerapp.plist")
+
+    createDirMarker(supportDir, name: "com.vendor.suite")
+    createDirMarker(supportDir, name: "com.vendor.suite.helper")
+    createFileMarker(prefsDir, name: "com.vendor.suite.helper.plist")
+
+    createDirMarker(supportDir, name: "com.vendor.normalapp")
+    createDirMarker(cachesDir, name: "com.vendor.normalapp")
+    createFileMarker(prefsDir, name: "com.vendor.normalapp.plist")
+    createDirMarker(groupDir, name: "group.com.vendor.normalapp")
+    createFileMarker(launchAgentsDir, name: "com.vendor.normalapp.helper.plist")
+
+    let sem = DispatchSemaphore(value: 0)
+    var scannedApps: [InstalledAppFootprint] = []
+    Task {
+        let svc = AppFootprintService()
+        let result = await svc.scanAppsAndOrphans(
+            homeDirectory: tempHome,
+            appRoots: [appsDir],
+            systemAppRoots: []
+        )
+        scannedApps = result.apps
+        sem.signal()
+    }
+    let waited = sem.wait(timeout: .now() + 10.0)
+    expect(waited == .success, "AppFootprintService.scanAppsAndOrphans timed out")
+
+    func footprint(for url: URL) -> InstalledAppFootprint? {
+        let targetPath = url.standardizedFileURL.resolvingSymlinksInPath().path
+        return scannedApps.first { $0.bundleURL.standardizedFileURL.resolvingSymlinksInPath().path == targetPath }
+    }
+
+    if let broadOne = footprint(for: broadOneURL) {
+        expect(broadOne.relatedPaths.isEmpty && broadOne.cachePaths.isEmpty && broadOne.associatedFiles.count == 1,
+               "Broad bundle ID 'com' must produce zero ~/Library matches, got \(broadOne.associatedFiles.count - 1)")
+    } else {
+        expect(false, "Expected BroadOne.app in scan results")
+    }
+
+    if let broadTwo = footprint(for: broadTwoURL) {
+        expect(broadTwo.relatedPaths.isEmpty && broadTwo.cachePaths.isEmpty && broadTwo.associatedFiles.count == 1,
+               "Two-segment bundle ID 'com.example' must produce zero ~/Library matches, got \(broadTwo.associatedFiles.count - 1)")
+    } else {
+        expect(false, "Expected BroadTwo.app in scan results")
+    }
+
+    for (label, url) in [("CollidingA", collidingAURL), ("CollidingB", collidingBURL)] {
+        if let colliding = footprint(for: url) {
+            expect(colliding.relatedPaths.isEmpty && colliding.cachePaths.isEmpty && colliding.associatedFiles.count == 1,
+                   "\(label) with colliding bundle ID/name must not claim shared ~/Library entries, got \(colliding.associatedFiles.count - 1)")
+        } else {
+            expect(false, "Expected \(label).app in scan results")
+        }
+    }
+
+    if let suiteMain = footprint(for: suiteMainURL) {
+        let names = Set(suiteMain.associatedFiles.filter { $0.kind != .appBundle }.map { $0.url.lastPathComponent })
+        expect(names.contains("com.vendor.suite"), "SuiteMain should still match its own com.vendor.suite folder")
+        expect(!names.contains("com.vendor.suite.helper"), "SuiteMain must not claim SuiteHelper's Application Support folder")
+        expect(!names.contains("com.vendor.suite.helper.plist"), "SuiteMain must not claim SuiteHelper's plist")
+    } else {
+        expect(false, "Expected SuiteMain.app in scan results")
+    }
+
+    if let suiteHelper = footprint(for: suiteHelperURL) {
+        let names = Set(suiteHelper.associatedFiles.filter { $0.kind != .appBundle }.map { $0.url.lastPathComponent })
+        expect(names.contains("com.vendor.suite.helper"), "SuiteHelper should match its own Application Support folder")
+        expect(names.contains("com.vendor.suite.helper.plist"), "SuiteHelper should match its own Preferences plist")
+        expect(!names.contains("com.vendor.suite"), "SuiteHelper must not claim SuiteMain's folder")
+    } else {
+        expect(false, "Expected SuiteHelper.app in scan results")
+    }
+
+    if let normalApp = footprint(for: normalAppURL) {
+        let names = Set(normalApp.associatedFiles.filter { $0.kind != .appBundle }.map { $0.url.lastPathComponent })
+        let expectedNames: Set<String> = [
+            "com.vendor.normalapp",
+            "com.vendor.normalapp.plist",
+            "group.com.vendor.normalapp",
+            "com.vendor.normalapp.helper.plist"
+        ]
+        expect(expectedNames.isSubset(of: names), "NormalApp missing expected ~/Library matches: \(names)")
+        expect(normalApp.associatedFiles.count == 6, "Expected 6 associated files (1 bundle + 5 library entries) for NormalApp, got \(normalApp.associatedFiles.count)")
+    } else {
+        expect(false, "Expected NormalApp.app in scan results")
+    }
+}
+
 if failures.isEmpty {
-    print("\nALL 10 VERIFICATION SUITES PASSED.")
+    print("\nALL 11 VERIFICATION SUITES PASSED.")
     exit(0)
 } else {
     fputs("\nVERIFICATION FAILED WITH \(failures.count) FAILURE(S).\n", stderr)
