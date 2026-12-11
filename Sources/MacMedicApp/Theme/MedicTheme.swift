@@ -2,6 +2,12 @@ import SwiftUI
 import AppKit
 import MacMedicCore
 
+extension Color {
+    init(srgb: MedicSRGB) {
+        self.init(.sRGB, red: srgb.red, green: srgb.green, blue: srgb.blue, opacity: srgb.alpha)
+    }
+}
+
 enum MedicTheme {
     // Deep Obsidian Midnight & Warm Porcelain Alabaster surface ramp
     static let canvasBG = Color(nsColor: NSColor(name: nil) { appearance in
@@ -70,13 +76,32 @@ enum MedicTheme {
             : NSColor(red: 0.375, green: 0.415, blue: 0.475, alpha: 1.0)
     })
 
-    // Precision Medical Studio Palette (Bespoke tuned pigments — zero Tailwind defaults)
-    static let medicalRed = Color(red: 0.902, green: 0.224, blue: 0.298)  // Swiss Medical Crimson
-    static let emerald = Color(red: 0.165, green: 0.780, blue: 0.620)     // Surgical Mint
-    static let cyan = Color(red: 0.220, green: 0.620, blue: 0.902)        // Clinical Cobalt
-    static let amber = Color(red: 0.925, green: 0.675, blue: 0.235)       // Warm Gold
-    static let coral = Color(red: 0.902, green: 0.275, blue: 0.325)       // Vital Coral
-    static let slateAccent = Color(red: 0.460, green: 0.530, blue: 0.630) // Anodized Titanium
+    // Precision Medical Studio Palette (Bespoke tuned pigments — appearance-adaptive for WCAG 2.2 AA)
+    static let medicalRed = adaptiveColor(MedicPalette.medicalRed)   // Swiss Medical Crimson
+    static let emerald = adaptiveColor(MedicPalette.emerald)         // Surgical Mint
+    static let cyan = adaptiveColor(MedicPalette.cyan)               // Clinical Cobalt
+    static let amber = adaptiveColor(MedicPalette.amber)             // Warm Gold
+    static let coral = adaptiveColor(MedicPalette.coral)             // Vital Coral
+    static let slateAccent = adaptiveColor(MedicPalette.slateAccent) // Anodized Titanium
+
+    static func adaptiveColor(_ pair: AdaptiveColorPair) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let match = appearance.bestMatch(from: [
+                .darkAqua,
+                .aqua,
+                .accessibilityHighContrastDarkAqua,
+                .accessibilityHighContrastAqua
+            ])
+            let isDark = (match == .darkAqua || match == .accessibilityHighContrastDarkAqua)
+            let rgb = isDark ? pair.dark : pair.light
+            return NSColor(
+                srgbRed: CGFloat(rgb.red),
+                green: CGFloat(rgb.green),
+                blue: CGFloat(rgb.blue),
+                alpha: CGFloat(rgb.alpha)
+            )
+        })
+    }
 
     // 3 Concentric Corner Radius Tokens
     static let radiusLG: CGFloat = 16

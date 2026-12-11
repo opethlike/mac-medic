@@ -119,18 +119,28 @@ struct HardwareNetworkView: View {
                             }
 
                             // Center Tabular Charge Overlay
-                            HStack(spacing: 6) {
+                            HStack(spacing: 5) {
                                 if b.isCharging {
                                     Image(systemName: "bolt.fill")
-                                        .font(.system(size: 13, weight: .bold))
+                                        .font(.system(size: 12, weight: .bold))
                                         .foregroundStyle(Color.white)
                                 }
                                 Text("\(b.chargePercent)%")
-                                    .font(.system(size: 16, weight: .bold, design: .rounded))
+                                    .font(.system(size: 15, weight: .bold, design: .rounded))
                                     .monospacedDigit()
                                     .foregroundStyle(Color.white)
-                                    .shadow(color: Color.black.opacity(0.45), radius: 3, y: 1)
                             }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4)
+                            .background(
+                                Capsule()
+                                    .fill(Color(srgb: MedicPalette.batteryScrimBG))
+                            )
+                            .overlay(
+                                Capsule()
+                                    .strokeBorder(chargeFillColor.opacity(0.55), lineWidth: 1.2)
+                            )
+                            .shadow(color: Color.black.opacity(0.45), radius: 5, y: 2)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         }
                     }

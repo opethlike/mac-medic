@@ -453,8 +453,99 @@ runSuite("10. QA E2E storage scanner, symlink loop safety, guardrails & shortcut
     }
 }
 
+// 11. WCAG 2.2 Relative Luminance Contrast Verification
+runSuite("11. WCAG 2.2 contrast compliance (MedicPalette)") {
+    let textThreshold = 4.5
+    let lightSurfaceThreshold = 4.9
+    let nonTextThreshold = 3.0
+    // Round to 2 decimal places per WCAG contrast reporting precision (e.g. 4.4997 -> 4.50).
+    let roundingTolerance = 0.0005
+
+    func fmt(_ ratio: Double) -> String {
+        String(format: "%.2f:1", ratio)
+    }
+
+    // 24 core text pairs: 6 accents x (Dark/Light) x (panelBG/surfaceBG)
+    for (name, pair) in MedicPalette.allAccents {
+        let darkOnPanel = pair.dark.contrastRatio(against: MedicPalette.panelBG.dark)
+        expect(darkOnPanel + roundingTolerance >= textThreshold, "Dark \(name) on panelBG failed 4.5:1 (\(fmt(darkOnPanel)))")
+
+        let darkOnSurface = pair.dark.contrastRatio(against: MedicPalette.surfaceBG.dark)
+        expect(darkOnSurface + roundingTolerance >= textThreshold, "Dark \(name) on surfaceBG failed 4.5:1 (\(fmt(darkOnSurface)))")
+
+        let lightOnPanel = pair.light.contrastRatio(against: MedicPalette.panelBG.light)
+        expect(lightOnPanel + roundingTolerance >= textThreshold, "Light \(name) on panelBG failed 4.5:1 (\(fmt(lightOnPanel)))")
+
+        let lightOnSurface = pair.light.contrastRatio(against: MedicPalette.surfaceBG.light)
+        expect(lightOnSurface + roundingTolerance >= lightSurfaceThreshold, "Light \(name) on surfaceBG failed 4.9:1 (\(fmt(lightOnSurface)))")
+
+        // 15% tinted pill badges on panelBG (e.g., JunkCleanupRxView)
+        let darkPillBG = pair.dark.composited(over: MedicPalette.panelBG.dark, opacity: 0.15)
+        let darkOnPill = pair.dark.contrastRatio(against: darkPillBG)
+        expect(darkOnPill + roundingTolerance >= textThreshold, "Dark \(name) on 15% pill failed 4.5:1 (\(fmt(darkOnPill)))")
+
+        let lightPillBG = pair.light.composited(over: MedicPalette.panelBG.light, opacity: 0.15)
+        let lightOnPill = pair.light.contrastRatio(against: lightPillBG)
+        expect(lightOnPill + roundingTolerance >= textThreshold, "Light \(name) on 15% pill failed 4.5:1 (\(fmt(lightOnPill)))")
+
+        // Non-text graphics (SC 1.4.11 >= 3.0:1): chart strokes, meter bars, severity icons
+        expect(lightOnPanel >= nonTextThreshold, "Light non-text \(name) on panelBG failed 3.0:1 (\(fmt(lightOnPanel)))")
+        expect(lightOnSurface >= nonTextThreshold, "Light non-text \(name) on surfaceBG failed 3.0:1 (\(fmt(lightOnSurface)))")
+        expect(darkOnPanel >= nonTextThreshold, "Dark non-text \(name) on panelBG failed 3.0:1 (\(fmt(darkOnPanel)))")
+        expect(darkOnSurface >= nonTextThreshold, "Dark non-text \(name) on surfaceBG failed 3.0:1 (\(fmt(darkOnSurface)))")
+    }
+
+    // Primary & secondary text tokens on panelBG and surfaceBG
+    for (label, textPair) in [("textPrimary", MedicPalette.textPrimary), ("textSecondary", MedicPalette.textSecondary)] {
+        let darkPanel = textPair.dark.contrastRatio(against: MedicPalette.panelBG.dark)
+        let darkSurface = textPair.dark.contrastRatio(against: MedicPalette.surfaceBG.dark)
+        let lightPanel = textPair.light.contrastRatio(against: MedicPalette.panelBG.light)
+        let lightSurface = textPair.light.contrastRatio(against: MedicPalette.surfaceBG.light)
+        expect(darkPanel >= textThreshold, "Dark \(label) on panelBG failed 4.5:1 (\(fmt(darkPanel)))")
+        expect(darkSurface >= textThreshold, "Dark \(label) on surfaceBG failed 4.5:1 (\(fmt(darkSurface)))")
+        expect(lightPanel >= textThreshold, "Light \(label) on panelBG failed 4.5:1 (\(fmt(lightPanel)))")
+        expect(lightSurface >= textThreshold, "Light \(label) on surfaceBG failed 4.5:1 (\(fmt(lightSurface)))")
+    }
+
+    // MedicActionButton (.primary, .medicalCrimson) & checked MedicCheckButton stops (rest + hover)
+    let whiteOnSolidChecks: [(String, MedicSRGB)] = [
+        ("primary rest top", MedicPalette.primaryRestTop),
+        ("primary rest bottom", MedicPalette.primaryRestBottom),
+        ("primary hover top", MedicPalette.primaryHoverTop),
+        ("primary hover bottom", MedicPalette.primaryHoverBottom),
+        ("crimson rest top", MedicPalette.crimsonRestTop),
+        ("crimson rest bottom", MedicPalette.crimsonRestBottom),
+        ("crimson hover top", MedicPalette.crimsonHoverTop),
+        ("crimson hover bottom", MedicPalette.crimsonHoverBottom)
+    ]
+    for (label, stop) in whiteOnSolidChecks {
+        let ratio = MedicSRGB.white.contrastRatio(against: stop)
+        expect(ratio + roundingTolerance >= textThreshold, "Button/check \(label) failed 4.5:1 (\(fmt(ratio)))")
+    }
+
+    // MedicActionButton (.destructive) in rest (18% coral) and hover (28% coral) across Light & Dark
+    let destructiveLightRestBG = MedicPalette.coral.light.composited(over: MedicPalette.panelBG.light, opacity: 0.18)
+    let destructiveLightHoverBG = MedicPalette.coral.light.composited(over: MedicPalette.panelBG.light, opacity: 0.28)
+    let destructiveDarkRestBG = MedicPalette.coral.dark.composited(over: MedicPalette.panelBG.dark, opacity: 0.18)
+    let destructiveDarkHoverBG = MedicPalette.coral.dark.composited(over: MedicPalette.panelBG.dark, opacity: 0.28)
+
+    let destLightRest = MedicPalette.destructiveForeground.light.contrastRatio(against: destructiveLightRestBG)
+    let destLightHover = MedicPalette.destructiveForeground.light.contrastRatio(against: destructiveLightHoverBG)
+    let destDarkRest = MedicPalette.destructiveForeground.dark.contrastRatio(against: destructiveDarkRestBG)
+    let destDarkHover = MedicPalette.destructiveForeground.dark.contrastRatio(against: destructiveDarkHoverBG)
+
+    expect(destLightRest + roundingTolerance >= textThreshold, "Destructive Light rest failed 4.5:1 (\(fmt(destLightRest)))")
+    expect(destLightHover + roundingTolerance >= textThreshold, "Destructive Light hover failed 4.5:1 (\(fmt(destLightHover)))")
+    expect(destDarkRest + roundingTolerance >= textThreshold, "Destructive Dark rest failed 4.5:1 (\(fmt(destDarkRest)))")
+    expect(destDarkHover + roundingTolerance >= textThreshold, "Destructive Dark hover failed 4.5:1 (\(fmt(destDarkHover)))")
+
+    // Battery overlay white text over dark obsidian Capsule scrim (#111621)
+    let batteryScrimRatio = MedicSRGB.white.contrastRatio(against: MedicPalette.batteryScrimBG)
+    expect(batteryScrimRatio >= textThreshold, "Battery scrim failed 4.5:1 (\(fmt(batteryScrimRatio)))")
+}
+
 if failures.isEmpty {
-    print("\nALL 10 VERIFICATION SUITES PASSED.")
+    print("\nALL 11 VERIFICATION SUITES PASSED.")
     exit(0)
 } else {
     fputs("\nVERIFICATION FAILED WITH \(failures.count) FAILURE(S).\n", stderr)
