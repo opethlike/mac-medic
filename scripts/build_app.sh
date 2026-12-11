@@ -8,18 +8,33 @@ CONTENTS_DIR="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS_DIR}/MacOS"
 RESOURCES_DIR="${CONTENTS_DIR}/Resources"
 
-export CLANG_MODULE_CACHE_PATH="/tmp/clang-module-cache"
-export SWIFTPM_MODULECACHE_OVERRIDE="/tmp/swift-module-cache"
-export TMPDIR="/tmp"
+TMP_BASE="${TMPDIR:-/tmp}"
+TMP_BASE="${TMP_BASE%/}"
+BUILD_CACHE_ROOT="$(mktemp -d "${TMP_BASE}/mac-medic-build.XXXXXX")"
+chmod 700 "${BUILD_CACHE_ROOT}"
+
+cleanup() {
+  if [[ -n "${BUILD_CACHE_ROOT:-}" && -d "${BUILD_CACHE_ROOT}" ]]; then
+    rm -rf "${BUILD_CACHE_ROOT}"
+  fi
+}
+trap cleanup EXIT
+
+CLANG_CACHE_DIR="${BUILD_CACHE_ROOT}/clang-module-cache"
+SWIFT_CACHE_DIR="${BUILD_CACHE_ROOT}/swift-module-cache"
+SPM_CACHE_DIR="${BUILD_CACHE_ROOT}/spm-cache"
+mkdir -p -m 700 "${CLANG_CACHE_DIR}" "${SWIFT_CACHE_DIR}" "${SPM_CACHE_DIR}"
+
+export CLANG_MODULE_CACHE_PATH="${CLANG_CACHE_DIR}"
+export SWIFTPM_MODULECACHE_OVERRIDE="${SWIFT_CACHE_DIR}"
 
 echo "==> Building MacMedicApp (release, arm64)..."
 cd "${PROJECT_DIR}"
 swift build -c release \
-  --disable-sandbox \
-  --cache-path /tmp/spm-cache \
+  --cache-path "${SPM_CACHE_DIR}" \
   --manifest-cache local \
-  -Xswiftc -module-cache-path -Xswiftc /tmp/swift-module-cache \
-  -Xcc -fmodules-cache-path=/tmp/clang-module-cache \
+  -Xswiftc -module-cache-path -Xswiftc "${SWIFT_CACHE_DIR}" \
+  -Xcc "-fmodules-cache-path=${CLANG_CACHE_DIR}" \
   --product MacMedicApp
 
 BIN_PATH="${PROJECT_DIR}/.build/release/MacMedicApp"
@@ -36,7 +51,7 @@ cp "${BIN_PATH}" "${MACOS_DIR}/MacMedicApp"
 chmod +x "${MACOS_DIR}/MacMedicApp"
 
 echo "==> Generating AppIcon.icns..."
-swift -module-cache-path /tmp/swift-module-cache "${SCRIPT_DIR}/generate_icon.swift" "${RESOURCES_DIR}/AppIcon.icns"
+swift -module-cache-path "${SWIFT_CACHE_DIR}" "${SCRIPT_DIR}/generate_icon.swift" "${RESOURCES_DIR}/AppIcon.icns"
 
 cat > "${CONTENTS_DIR}/Info.plist" << 'EOF'
 <?xml version="1.0" encoding="UTF-8"?>
