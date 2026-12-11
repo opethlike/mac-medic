@@ -217,9 +217,14 @@ final class MedicStore: ObservableObject {
         telemetryTask?.cancel()
         telemetryTask = Task { [weak self] in
             guard let self else { return }
+            let interval: Duration = .seconds(2)
             while !Task.isCancelled {
+                let tickStart = ContinuousClock.now
                 await self.pollLiveTelemetryAsync()
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                let elapsed = tickStart.duration(to: ContinuousClock.now)
+                if elapsed < interval {
+                    try? await Task.sleep(for: interval - elapsed)
+                }
             }
         }
     }
@@ -245,32 +250,45 @@ final class MedicStore: ObservableObject {
         let pSvc = processService
         let nSvc = networkService
 
-        let sampled = await Task.detached(priority: .utility) {
-            let vitals = vSvc.sample()
-            let battery = bSvc.sample()
-            let procs = pSvc.sampleProcesses(runningApps: runningMap)
+        async let sampledVitals = Task.detached(priority: .utility) {
+            vSvc.sample()
+        }.value
+        async let sampledBattery = Task.detached(priority: .utility) {
+            bSvc.sample()
+        }.value
+        async let sampledProcs = Task.detached(priority: .utility) {
+            pSvc.sampleProcesses(runningApps: runningMap)
+        }.value
+        async let sampledNet = Task.detached(priority: .utility) { () -> NetworkSnapshot in
             var net = nSvc.sample(includePorts: includePorts)
             if !includePorts {
                 net.listeningPorts = previousPorts
             }
-            return (vitals, battery, procs, net)
+            return net
         }.value
 
-        self.vitals = sampled.0
-        self.battery = sampled.1
-        self.processes = sampled.2
-        self.network = sampled.3
+        let (vitals, battery, procs, net) = await (
+            sampledVitals,
+            sampledBattery,
+            sampledProcs,
+            sampledNet
+        )
+
+        self.vitals = vitals
+        self.battery = battery
+        self.processes = procs
+        self.network = net
 
         // Prune exited PIDs from batch-quit selection so counts stay accurate
         if !selectedProcessPIDsForBatchQuit.isEmpty {
-            let livePIDs = Set(sampled.2.map(\.pid))
+            let livePIDs = Set(procs.map(\.pid))
             selectedProcessPIDsForBatchQuit = selectedProcessPIDsForBatchQuit.intersection(livePIDs)
         }
 
-        appendHistory(&cpuHistory, value: sampled.0.cpuTotalPercent)
-        appendHistory(&memoryHistory, value: sampled.0.memory.activeUsedFraction * 100.0)
-        appendHistory(&netDownHistory, value: sampled.3.downloadBytesPerSec)
-        appendHistory(&netUpHistory, value: sampled.3.uploadBytesPerSec)
+        appendHistory(&cpuHistory, value: vitals.cpuTotalPercent)
+        appendHistory(&memoryHistory, value: vitals.memory.activeUsedFraction * 100.0)
+        appendHistory(&netDownHistory, value: net.downloadBytesPerSec)
+        appendHistory(&netUpHistory, value: net.uploadBytesPerSec)
 
         recomputeCheckupReport()
     }
@@ -876,6 +894,7 @@ final class MedicStore: ObservableObject {
         if result.trashedCount > 0 {
             showToast("Moved \(result.trashedCount) item\(result.trashedCount == 1 ? "" : "s") (\(ByteFormatterHelper.formatBytes(result.reclaimedBytes))) to Trash — reversible in Finder.", isError: false)
             req.onComplete()
+            vitalsService.invalidatePurgeableCache()
             await pollLiveTelemetryAsync()
         } else if !result.errors.isEmpty {
             showToast(result.errors.first ?? "Could not move items to Trash.", isError: true)
