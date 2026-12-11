@@ -2,14 +2,15 @@ import SwiftUI
 import MacMedicCore
 
 struct StartupAgentsView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    let startup: StartupStore
 
     private var filteredAgents: [LaunchAgentItem] {
         let base: [LaunchAgentItem]
-        if let scope = store.startupScopeFilter {
-            base = store.launchAgents.filter { $0.scope == scope }
+        if let scope = startup.startupScopeFilter {
+            base = startup.launchAgents.filter { $0.scope == scope }
         } else {
-            base = store.launchAgents
+            base = startup.launchAgents
         }
         return base.sorted { lhs, rhs in
             if lhs.isBrokenTarget != rhs.isBrokenTarget {
@@ -34,15 +35,15 @@ struct StartupAgentsView: View {
     }
 
     var body: some View {
-        let userCount = store.launchAgents.filter { $0.scope == .userAgent && $0.isEnabled && !$0.isBrokenTarget }.count
-        let brokenCount = store.launchAgents.filter(\.isBrokenTarget).count
-        let runningCount = store.launchAgents.filter(\.isRunningNow).count
+        let userCount = startup.launchAgents.filter { $0.scope == .userAgent && $0.isEnabled && !$0.isBrokenTarget }.count
+        let brokenCount = startup.launchAgents.filter(\.isBrokenTarget).count
+        let runningCount = startup.launchAgents.filter(\.isRunningNow).count
 
         VStack(spacing: 0) {
             // Header & Filter Bar
             HStack(spacing: 14) {
                 HStack(spacing: 2) {
-                    scopePill("All (\(store.launchAgents.count))", scope: nil)
+                    scopePill("All (\(startup.launchAgents.count))", scope: nil)
                     scopePill("At Login", scope: .userAgent)
                     scopePill("System Helpers", scope: .systemAgent)
                     scopePill("Daemons", scope: .systemDaemon)
@@ -109,10 +110,10 @@ struct StartupAgentsView: View {
     // MARK: - Controls
 
     private func scopePill(_ title: String, scope: LaunchAgentScope?) -> some View {
-        let active = store.startupScopeFilter == scope
+        let active = startup.startupScopeFilter == scope
         return Button {
             withAnimation(.easeOut(duration: 0.14)) {
-                store.startupScopeFilter = scope
+                startup.startupScopeFilter = scope
             }
         } label: {
             Text(title)

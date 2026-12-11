@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 import AppKit
 import MacMedicCore
@@ -63,105 +64,107 @@ struct PendingProcessConfirmation: Identifiable {
 }
 
 @MainActor
-final class MedicStore: ObservableObject {
-    // Navigation & Global UI State
-    @Published var selectedSection: MedicSection = .checkup
-    @Published var toastMessage: String?
-    @Published var toastIsError: Bool = false
-    @Published var pendingTrash: PendingTrashConfirmation?
-    @Published var pendingProcessAction: PendingProcessConfirmation?
-    @Published var isRunningFullCheckup: Bool = false
+@Observable
+final class NavigationUIStore {
+    var selectedSection: MedicSection = .checkup
+    var toastMessage: String?
+    var toastIsError: Bool = false
+    var pendingTrash: PendingTrashConfirmation?
+    var pendingProcessAction: PendingProcessConfirmation?
+    var isRunningFullCheckup: Bool = false
+    var actionBadgeCounts: [MedicSection: Int] = [:]
+}
 
-    // Live Telemetry
-    @Published var vitals: SystemVitalsSnapshot = SystemVitalsSnapshot()
-    @Published var battery: BatteryVitals = BatteryVitals()
-    @Published var network: NetworkSnapshot = NetworkSnapshot()
-    @Published var processes: [ProcessRecord] = []
-    @Published var checkupReport: CheckupReport = CheckupReport()
+@MainActor
+@Observable
+final class TelemetryStore {
+    var vitals: SystemVitalsSnapshot = SystemVitalsSnapshot()
+    var chipBrand: String = "Apple Silicon"
+    var battery: BatteryVitals = BatteryVitals()
+    var network: NetworkSnapshot = NetworkSnapshot()
+    var processes: [ProcessRecord] = []
+    var checkupReport: CheckupReport = CheckupReport()
 
     // Rolling 60-sample sparklines
-    @Published var cpuHistory: [Double] = Array(repeating: 0, count: 30)
-    @Published var memoryHistory: [Double] = Array(repeating: 0, count: 30)
-    @Published var netDownHistory: [Double] = Array(repeating: 0, count: 30)
-    @Published var netUpHistory: [Double] = Array(repeating: 0, count: 30)
-
-    // Storage X-Ray
-    @Published var storageVisualMode: StorageVisualMode = .treemap
-    @Published var storageTargetURL: URL = FileManager.default.homeDirectoryForCurrentUser
-    @Published var storageScanResult: StorageScanResult?
-    @Published var isScanningStorage: Bool = false
-    @Published var storageProgress: StorageScanProgress = StorageScanProgress()
-    @Published var breadcrumbStack: [StorageNode] = []
-    @Published var hoveredStorageNode: StorageNode?
-    @Published var selectedStorageNode: StorageNode?
-    @Published var largeFileMinMB: Int = 50
-    @Published var largeFilesStaleOnly: Bool = false
-    @Published var selectedLargeFilePaths: Set<String> = []
-    @Published var cleanupBasket: [StorageNode] = []
-
-    // Processes & Speed
-    @Published var processSearch: String = ""
-    @Published var processFilter: ProcessFilterMode = .all
-    @Published var processSort: ProcessSortField = .memory
-    @Published var selectedProcessPID: Int32?
-    @Published var selectedProcessPIDsForBatchQuit: Set<Int32> = []
-    @Published var showAllBackgroundProcesses: Bool = false
-    @Published var speedSubTab: Int = 0
-
-    // Applications & App Uninstaller
-    @Published var appsTabIndex: Int = 0 // 0 = Installed Apps, 1 = Deleted App Leftovers
-    @Published var installedApps: [InstalledAppFootprint] = []
-    @Published var orphanedLeftovers: [OrphanedLeftover] = []
-    @Published var isScanningApps: Bool = false
-    @Published var appSearch: String = ""
-    @Published var appOnlyRosetta: Bool = false
-    @Published var appSizeOrUsageFilter: Int = 0 // 0=All, 1=Large >500MB, 2=Unused 90d+, 3=Intel/Rosetta
-    @Published var selectedAppID: String?
-    @Published var selectedBatchAppIDs: Set<String> = []
-    @Published var selectedUninstallFilePaths: Set<String> = []
-    @Published var collapsedAppFileKinds: Set<AppFileKind> = []
-    @Published var selectedOrphanPaths: Set<String> = []
-
-    // Safe Junk Cleanup Rx
-    @Published var cleanupGroups: [CleanupGroup] = []
-    @Published var isScanningCleanup: Bool = false
-
-    // Startup Agents
-    @Published var launchAgents: [LaunchAgentItem] = []
-    @Published var isScanningStartup: Bool = false
-    @Published var startupScopeFilter: LaunchAgentScope? = nil
+    var cpuHistory: [Double] = Array(repeating: 0, count: 30)
+    var memoryHistory: [Double] = Array(repeating: 0, count: 30)
+    var netDownHistory: [Double] = Array(repeating: 0, count: 30)
+    var netUpHistory: [Double] = Array(repeating: 0, count: 30)
 
     // Network Ping
-    @Published var isPingingNetwork: Bool = false
+    var isPingingNetwork: Bool = false
+}
 
-    // Services
-    private let vitalsService = SystemVitalsService()
-    private let batteryService = BatteryTelemetryService()
-    private let processService = ProcessMonitorService()
-    private let storageService = StorageScannerService()
-    private let appService = AppFootprintService()
-    private let cleanupService = JunkCleanupService()
-    private let startupService = StartupAgentsService()
-    private let networkService = NetworkMonitorService()
-    private let remediationService = SafeRemediationService()
-
-    private var telemetryTask: Task<Void, Never>?
-    private var storageTask: Task<Void, Never>?
-    private var tickCounter: Int = 0
-    private var isPollingTelemetry: Bool = false
-
-    init(autoStart: Bool = true) {
-        if autoStart {
-            startLiveTelemetry()
-            Task {
-                await runFullCheckup()
-            }
-        }
-    }
+@MainActor
+@Observable
+final class StorageStore {
+    var storageVisualMode: StorageVisualMode = .treemap
+    var storageTargetURL: URL = FileManager.default.homeDirectoryForCurrentUser
+    var storageScanResult: StorageScanResult?
+    var scanRevision: Int = 0
+    var isScanningStorage: Bool = false
+    var storageProgress: StorageScanProgress = StorageScanProgress()
+    var breadcrumbStack: [StorageNode] = []
+    var selectedStorageNode: StorageNode?
+    var largeFileMinMB: Int = 50
+    var largeFilesStaleOnly: Bool = false
+    var selectedLargeFilePaths: Set<String> = []
+    var cleanupBasket: [StorageNode] = []
 
     var currentDrillNode: StorageNode? {
         breadcrumbStack.last ?? storageScanResult?.root
     }
+
+    var cleanupBasketTotalBytes: UInt64 {
+        cleanupBasket.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+    }
+
+    func isInCleanupBasket(_ node: StorageNode) -> Bool {
+        cleanupBasket.contains { $0.id == node.id || $0.url.path == node.url.path }
+    }
+}
+
+@MainActor
+@Observable
+final class ProcessesUIStore {
+    var processSearch: String = ""
+    var processFilter: ProcessFilterMode = .all
+    var processSort: ProcessSortField = .memory
+    var selectedProcessPID: Int32?
+    var selectedProcessPIDsForBatchQuit: Set<Int32> = []
+    var showAllBackgroundProcesses: Bool = false
+    var speedSubTab: Int = 0
+}
+
+@MainActor
+@Observable
+final class ApplicationsStore {
+    var appsTabIndex: Int = 0 // 0 = Installed Apps, 1 = Deleted App Leftovers
+    var installedApps: [InstalledAppFootprint] = []
+    var orphanedLeftovers: [OrphanedLeftover] = []
+    var isScanningApps: Bool = false
+    var appSearch: String = ""
+    var appOnlyRosetta: Bool = false
+    var appSizeOrUsageFilter: Int = 0 // 0=All, 1=Large >500MB, 2=Unused 90d+, 3=Intel/Rosetta
+    var selectedAppID: String?
+    var selectedBatchAppIDs: Set<String> = []
+    var selectedUninstallFilePaths: Set<String> = []
+    var collapsedAppFileKinds: Set<AppFileKind> = []
+    var selectedOrphanPaths: Set<String> = []
+
+    var selectedInspectedApp: InstalledAppFootprint? {
+        if let id = selectedAppID, let found = installedApps.first(where: { $0.id == id }) {
+            return found
+        }
+        return installedApps.first
+    }
+}
+
+@MainActor
+@Observable
+final class CleanupStore {
+    var cleanupGroups: [CleanupGroup] = []
+    var isScanningCleanup: Bool = false
 
     var totalSelectedCleanupBytes: UInt64 {
         cleanupGroups
@@ -174,43 +177,62 @@ final class MedicStore: ObservableObject {
             .filter(\.isActionableTrash)
             .flatMap { $0.items.filter(\.isSelected) }
     }
+}
 
-    var cleanupBasketTotalBytes: UInt64 {
-        cleanupBasket.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+@MainActor
+@Observable
+final class StartupStore {
+    var launchAgents: [LaunchAgentItem] = []
+    var isScanningStartup: Bool = false
+    var startupScopeFilter: LaunchAgentScope? = nil
+}
+
+@MainActor
+@Observable
+final class MedicStore {
+    // Domain Stores
+    let navigation = NavigationUIStore()
+    let telemetry = TelemetryStore()
+    let storage = StorageStore()
+    let processesUI = ProcessesUIStore()
+    let applications = ApplicationsStore()
+    let cleanup = CleanupStore()
+    let startup = StartupStore()
+
+    // Services
+    @ObservationIgnored private let vitalsService = SystemVitalsService()
+    @ObservationIgnored private let batteryService = BatteryTelemetryService()
+    @ObservationIgnored private let processService = ProcessMonitorService()
+    @ObservationIgnored private let storageService = StorageScannerService()
+    @ObservationIgnored private let appService = AppFootprintService()
+    @ObservationIgnored private let cleanupService = JunkCleanupService()
+    @ObservationIgnored private let startupService = StartupAgentsService()
+    @ObservationIgnored private let networkService = NetworkMonitorService()
+    @ObservationIgnored private let remediationService = SafeRemediationService()
+
+    @ObservationIgnored private var telemetryTask: Task<Void, Never>?
+    @ObservationIgnored private var storageTask: Task<Void, Never>?
+    @ObservationIgnored private var tickCounter: Int = 0
+    @ObservationIgnored private var isPollingTelemetry: Bool = false
+
+    init(autoStart: Bool = true) {
+        if autoStart {
+            startLiveTelemetry()
+            Task {
+                await runFullCheckup()
+            }
+        }
     }
 
-    var selectedInspectedApp: InstalledAppFootprint? {
-        if let id = selectedAppID, let found = installedApps.first(where: { $0.id == id }) {
-            return found
-        }
-        return installedApps.first
-    }
-
-    var actionBadgeCounts: [MedicSection: Int] {
-        var counts: [MedicSection: Int] = [:]
-        let criticalOrWarnRx = checkupReport.prescriptions.filter { $0.severity >= .warning }.count
-        if criticalOrWarnRx > 0 { counts[.checkup] = criticalOrWarnRx }
-
-        let actionableJunk = cleanupGroups.filter(\.isActionableTrash).flatMap(\.items).count
-        if actionableJunk > 0 && cleanupGroups.filter(\.isActionableTrash).reduce(0, { $0 &+ $1.totalBytes }) >= 500_000_000 {
-            counts[.cleanup] = actionableJunk
-        }
-
-        if !orphanedLeftovers.isEmpty {
-            counts[.applications] = orphanedLeftovers.count
-        }
-
-        let brokenAgents = launchAgents.filter(\.isBrokenTarget).count
-        if brokenAgents > 0 {
-            counts[.startup] = brokenAgents
-        }
-
-        let runaway = processes.filter { $0.impact == .critical }.count
-        if runaway > 0 {
-            counts[.processes] = runaway
-        }
-
-        return counts
+    func recomputeActionBadgeCounts() {
+        let updated = ActionBadgeCalculator.compute(
+            checkupReport: telemetry.checkupReport,
+            cleanupGroups: cleanup.cleanupGroups,
+            orphanedLeftovers: applications.orphanedLeftovers,
+            launchAgents: startup.launchAgents,
+            processes: telemetry.processes
+        )
+        ActionBadgeCalculator.updateIfChanged(&navigation.actionBadgeCounts, with: updated)
     }
 
     func startLiveTelemetry() {
@@ -237,8 +259,8 @@ final class MedicStore: ObservableObject {
 
         tickCounter += 1
         let runningMap = buildRunningAppsMap()
-        let includePorts = (tickCounter == 1 || tickCounter % 3 == 0 || selectedSection == .hardwareNetwork)
-        let previousPorts = self.network.listeningPorts
+        let includePorts = (tickCounter == 1 || tickCounter % 3 == 0 || navigation.selectedSection == .hardwareNetwork)
+        let previousPorts = self.telemetry.network.listeningPorts
 
         let vSvc = vitalsService
         let bSvc = batteryService
@@ -256,72 +278,82 @@ final class MedicStore: ObservableObject {
             return (vitals, battery, procs, net)
         }.value
 
-        self.vitals = sampled.0
-        self.battery = sampled.1
-        self.processes = sampled.2
-        self.network = sampled.3
+        self.telemetry.vitals = sampled.0
+        if sampled.0.chipBrand != self.telemetry.chipBrand {
+            self.telemetry.chipBrand = sampled.0.chipBrand
+        }
+        self.telemetry.battery = sampled.1
+        self.telemetry.processes = sampled.2
+        self.telemetry.network = sampled.3
 
         // Prune exited PIDs from batch-quit selection so counts stay accurate
-        if !selectedProcessPIDsForBatchQuit.isEmpty {
+        if !processesUI.selectedProcessPIDsForBatchQuit.isEmpty {
             let livePIDs = Set(sampled.2.map(\.pid))
-            selectedProcessPIDsForBatchQuit = selectedProcessPIDsForBatchQuit.intersection(livePIDs)
+            let pruned = processesUI.selectedProcessPIDsForBatchQuit.intersection(livePIDs)
+            if pruned != processesUI.selectedProcessPIDsForBatchQuit {
+                processesUI.selectedProcessPIDsForBatchQuit = pruned
+            }
         }
 
-        appendHistory(&cpuHistory, value: sampled.0.cpuTotalPercent)
-        appendHistory(&memoryHistory, value: sampled.0.memory.activeUsedFraction * 100.0)
-        appendHistory(&netDownHistory, value: sampled.3.downloadBytesPerSec)
-        appendHistory(&netUpHistory, value: sampled.3.uploadBytesPerSec)
+        appendHistory(&telemetry.cpuHistory, value: sampled.0.cpuTotalPercent)
+        appendHistory(&telemetry.memoryHistory, value: sampled.0.memory.activeUsedFraction * 100.0)
+        appendHistory(&telemetry.netDownHistory, value: sampled.3.downloadBytesPerSec)
+        appendHistory(&telemetry.netUpHistory, value: sampled.3.uploadBytesPerSec)
 
         recomputeCheckupReport()
     }
 
     func runFullCheckup() async {
-        isRunningFullCheckup = true
+        navigation.isRunningFullCheckup = true
         await pollLiveTelemetryAsync()
         async let c: Void = scanJunkCleanup()
         async let a: Void = scanApplicationsAndOrphans()
         async let s: Void = scanStartupAgents()
         async let n: Void = runNetworkPing()
         _ = await (c, a, s, n)
-        if storageScanResult == nil {
-            startStorageScan(at: storageTargetURL)
+        if storage.storageScanResult == nil {
+            startStorageScan(at: storage.storageTargetURL)
         }
         recomputeCheckupReport()
-        isRunningFullCheckup = false
+        navigation.isRunningFullCheckup = false
     }
 
     func recomputeCheckupReport() {
-        checkupReport = PrescriptionEngine.evaluate(
-            vitals: vitals,
-            battery: battery,
-            processes: processes,
-            cleanupGroups: cleanupGroups,
-            orphans: orphanedLeftovers,
-            launchAgents: launchAgents,
-            installedApps: installedApps
+        let updated = PrescriptionEngine.evaluate(
+            vitals: telemetry.vitals,
+            battery: telemetry.battery,
+            processes: telemetry.processes,
+            cleanupGroups: cleanup.cleanupGroups,
+            orphans: applications.orphanedLeftovers,
+            launchAgents: startup.launchAgents,
+            installedApps: applications.installedApps
         )
+        if updated != telemetry.checkupReport {
+            telemetry.checkupReport = updated
+        }
+        recomputeActionBadgeCounts()
     }
 
     func startStorageScan(at url: URL) {
         storageTask?.cancel()
-        storageTargetURL = url
-        isScanningStorage = true
-        storageProgress = StorageScanProgress(scannedFiles: 0, bytesTallied: 0, currentDirectory: url.lastPathComponent)
+        storage.storageTargetURL = url
+        storage.isScanningStorage = true
+        storage.storageProgress = StorageScanProgress(scannedFiles: 0, bytesTallied: 0, currentDirectory: url.lastPathComponent)
 
         storageTask = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             let result = await self.storageService.scan(rootURL: url) { progress in
                 Task { @MainActor in
-                    self.storageProgress = progress
+                    self.storage.storageProgress = progress
                 }
             }
             if Task.isCancelled { return }
             await MainActor.run {
-                self.storageScanResult = result
-                self.breadcrumbStack = [result.root]
-                self.selectedStorageNode = result.root.children.first
-                self.hoveredStorageNode = nil
-                self.isScanningStorage = false
+                self.storage.storageScanResult = result
+                self.storage.scanRevision &+= 1
+                self.storage.breadcrumbStack = [result.root]
+                self.storage.selectedStorageNode = result.root.children.first
+                self.storage.isScanningStorage = false
                 self.recomputeCheckupReport()
             }
         }
@@ -329,28 +361,25 @@ final class MedicStore: ObservableObject {
 
     func drillIntoStorageNode(_ node: StorageNode) {
         guard node.isDirectory && !node.isPackage && !node.children.isEmpty else {
-            selectedStorageNode = node
+            storage.selectedStorageNode = node
             return
         }
-        if breadcrumbStack.last?.id != node.id {
-            breadcrumbStack.append(node)
+        if storage.breadcrumbStack.last?.id != node.id {
+            storage.breadcrumbStack.append(node)
         }
-        selectedStorageNode = node.children.first
-        hoveredStorageNode = nil
+        storage.selectedStorageNode = node.children.first
     }
 
     func jumpToBreadcrumb(index: Int) {
-        guard index >= 0 && index < breadcrumbStack.count else { return }
-        breadcrumbStack = Array(breadcrumbStack.prefix(index + 1))
-        selectedStorageNode = breadcrumbStack.last?.children.first
-        hoveredStorageNode = nil
+        guard index >= 0 && index < storage.breadcrumbStack.count else { return }
+        storage.breadcrumbStack = Array(storage.breadcrumbStack.prefix(index + 1))
+        storage.selectedStorageNode = storage.breadcrumbStack.last?.children.first
     }
 
     func stepUpStorageLevel() {
-        if breadcrumbStack.count > 1 {
-            breadcrumbStack.removeLast()
-            selectedStorageNode = breadcrumbStack.last?.children.first
-            hoveredStorageNode = nil
+        if storage.breadcrumbStack.count > 1 {
+            storage.breadcrumbStack.removeLast()
+            storage.selectedStorageNode = storage.breadcrumbStack.last?.children.first
         }
     }
 
@@ -367,42 +396,45 @@ final class MedicStore: ObservableObject {
     }
 
     func scanApplicationsAndOrphans() async {
-        isScanningApps = true
+        applications.isScanningApps = true
         let svc = appService
         let (apps, orphans) = await Task.detached(priority: .userInitiated) {
             await svc.scanAppsAndOrphans()
         }.value
-        self.installedApps = apps
-        self.orphanedLeftovers = orphans
-        self.selectedOrphanPaths = Set(orphans.map(\.id))
-        self.selectedBatchAppIDs = self.selectedBatchAppIDs.intersection(Set(apps.map(\.id)))
-        if let currentID = self.selectedAppID, let current = apps.first(where: { $0.id == currentID }) {
+        self.applications.installedApps = apps
+        self.applications.orphanedLeftovers = orphans
+        self.applications.selectedOrphanPaths = Set(orphans.map(\.id))
+        let prunedBatch = self.applications.selectedBatchAppIDs.intersection(Set(apps.map(\.id)))
+        if prunedBatch != self.applications.selectedBatchAppIDs {
+            self.applications.selectedBatchAppIDs = prunedBatch
+        }
+        if let currentID = self.applications.selectedAppID, let current = apps.first(where: { $0.id == currentID }) {
             self.selectAppForInspection(current)
         } else if let first = apps.first {
             self.selectAppForInspection(first)
         } else {
-            self.selectedAppID = nil
-            self.selectedUninstallFilePaths = []
+            self.applications.selectedAppID = nil
+            self.applications.selectedUninstallFilePaths = []
         }
-        self.isScanningApps = false
+        self.applications.isScanningApps = false
         self.recomputeCheckupReport()
     }
 
     func scanJunkCleanup() async {
-        isScanningCleanup = true
+        cleanup.isScanningCleanup = true
         let svc = cleanupService
         let groups = await Task.detached(priority: .userInitiated) {
             await svc.scanSafeCleanupGroups()
         }.value
-        self.cleanupGroups = groups
-        self.isScanningCleanup = false
+        self.cleanup.cleanupGroups = groups
+        self.cleanup.isScanningCleanup = false
         self.recomputeCheckupReport()
     }
 
     func scanStartupAgents() async {
-        isScanningStartup = true
+        startup.isScanningStartup = true
         var runningSet: Set<String> = []
-        for p in processes {
+        for p in telemetry.processes {
             runningSet.insert(p.name.lowercased())
             if !p.executablePath.isEmpty {
                 runningSet.insert(p.executablePath.lowercased())
@@ -413,19 +445,19 @@ final class MedicStore: ObservableObject {
         let items = await Task.detached(priority: .userInitiated) {
             svc.scanLaunchAgents(runningProcessNamesAndPaths: runningSet)
         }.value
-        self.launchAgents = items
-        self.isScanningStartup = false
+        self.startup.launchAgents = items
+        self.startup.isScanningStartup = false
         self.recomputeCheckupReport()
     }
 
     func runNetworkPing() async {
-        isPingingNetwork = true
+        telemetry.isPingingNetwork = true
         let svc = networkService
         let result = await svc.runConnectivityPulse()
-        self.network.isOnline = result.online
-        self.network.dnsLatencyMs = result.dnsMs
-        self.network.httpsLatencyMs = result.httpsMs
-        self.isPingingNetwork = false
+        self.telemetry.network.isOnline = result.online
+        self.telemetry.network.dnsLatencyMs = result.dnsMs
+        self.telemetry.network.httpsLatencyMs = result.httpsMs
+        self.telemetry.isPingingNetwork = false
     }
 
     // MARK: - Safe Actions
@@ -442,22 +474,22 @@ final class MedicStore: ObservableObject {
     // MARK: - App Uninstaller Actions
 
     func selectAppForInspection(_ app: InstalledAppFootprint) {
-        selectedAppID = app.id
+        applications.selectedAppID = app.id
         if !app.associatedFiles.isEmpty {
-            selectedUninstallFilePaths = Set(app.associatedFiles.map(\.url.path))
+            applications.selectedUninstallFilePaths = Set(app.associatedFiles.map(\.url.path))
         } else {
             var paths: Set<String> = [app.bundleURL.path]
             for url in app.relatedPaths { paths.insert(url.path) }
             for url in app.cachePaths { paths.insert(url.path) }
-            selectedUninstallFilePaths = paths
+            applications.selectedUninstallFilePaths = paths
         }
     }
 
     func toggleUninstallFileSelection(_ path: String) {
-        if selectedUninstallFilePaths.contains(path) {
-            selectedUninstallFilePaths.remove(path)
+        if applications.selectedUninstallFilePaths.contains(path) {
+            applications.selectedUninstallFilePaths.remove(path)
         } else {
-            selectedUninstallFilePaths.insert(path)
+            applications.selectedUninstallFilePaths.insert(path)
         }
     }
 
@@ -469,8 +501,8 @@ final class MedicStore: ObservableObject {
 
         let files: [AssociatedAppFile]
         if !app.associatedFiles.isEmpty {
-            if selectedAppID == app.id && !selectedUninstallFilePaths.isEmpty {
-                files = app.associatedFiles.filter { selectedUninstallFilePaths.contains($0.url.path) }
+            if applications.selectedAppID == app.id && !applications.selectedUninstallFilePaths.isEmpty {
+                files = app.associatedFiles.filter { applications.selectedUninstallFilePaths.contains($0.url.path) }
             } else {
                 files = app.associatedFiles
             }
@@ -510,16 +542,16 @@ final class MedicStore: ObservableObject {
             bundleIDsToQuit: app.bundleIdentifier.isEmpty ? [] : [app.bundleIdentifier]
         ) { [weak self] in
             guard let self else { return }
-            self.selectedBatchAppIDs.remove(app.id)
-            if self.selectedAppID == app.id {
-                self.selectedAppID = nil
+            self.applications.selectedBatchAppIDs.remove(app.id)
+            if self.applications.selectedAppID == app.id {
+                self.applications.selectedAppID = nil
             }
             Task { await self.scanApplicationsAndOrphans() }
         }
     }
 
     func promptBatchUninstallSelectedApps() {
-        let targets = installedApps.filter { selectedBatchAppIDs.contains($0.id) && !$0.isAppleSystemApp }
+        let targets = applications.installedApps.filter { applications.selectedBatchAppIDs.contains($0.id) && !$0.isAppleSystemApp }
         guard !targets.isEmpty else {
             showToast("Select one or more third-party apps to uninstall.", isError: true)
             return
@@ -556,8 +588,8 @@ final class MedicStore: ObservableObject {
             bundleIDsToQuit: bundleIDs
         ) { [weak self] in
             guard let self else { return }
-            self.selectedBatchAppIDs.removeAll()
-            self.selectedAppID = nil
+            self.applications.selectedBatchAppIDs.removeAll()
+            self.applications.selectedAppID = nil
             Task { await self.scanApplicationsAndOrphans() }
         }
     }
@@ -627,31 +659,31 @@ final class MedicStore: ObservableObject {
     // MARK: - Storage Cleanup Basket
 
     func isInCleanupBasket(_ node: StorageNode) -> Bool {
-        cleanupBasket.contains { $0.id == node.id || $0.url.path == node.url.path }
+        storage.isInCleanupBasket(node)
     }
 
     func toggleCleanupBasket(_ node: StorageNode) {
-        if let idx = cleanupBasket.firstIndex(where: { $0.id == node.id || $0.url.path == node.url.path }) {
-            cleanupBasket.remove(at: idx)
+        if let idx = storage.cleanupBasket.firstIndex(where: { $0.id == node.id || $0.url.path == node.url.path }) {
+            storage.cleanupBasket.remove(at: idx)
             return
         }
         guard SafeRemediationService.isSafeToTrash(node.url) else {
             showToast("Protected macOS system locations cannot be added to the Cleanup Basket.", isError: true)
             return
         }
-        cleanupBasket.append(node)
+        storage.cleanupBasket.append(node)
     }
 
     func clearCleanupBasket() {
-        cleanupBasket.removeAll()
+        storage.cleanupBasket.removeAll()
     }
 
     func promptTrashCleanupBasket() {
-        guard !cleanupBasket.isEmpty else {
+        guard !storage.cleanupBasket.isEmpty else {
             showToast("Your Cleanup Basket is empty.", isError: false)
             return
         }
-        let items = cleanupBasket
+        let items = storage.cleanupBasket
         let urls = items.map(\.url)
         var sizes: [URL: UInt64] = [:]
         for item in items {
@@ -659,13 +691,13 @@ final class MedicStore: ObservableObject {
         }
         requestTrash(
             title: "Move Cleanup Basket to Trash?",
-            explanation: "Moves \(items.count) collected item\(items.count == 1 ? "" : "s") (\(ByteFormatterHelper.formatBytes(cleanupBasketTotalBytes))) to macOS Trash — reversible anytime in Finder.",
+            explanation: "Moves \(items.count) collected item\(items.count == 1 ? "" : "s") (\(ByteFormatterHelper.formatBytes(storage.cleanupBasketTotalBytes))) to macOS Trash — reversible anytime in Finder.",
             urls: urls,
             estimatedSizes: sizes
         ) { [weak self] in
             guard let self else { return }
-            self.cleanupBasket.removeAll()
-            self.startStorageScan(at: self.storageTargetURL)
+            self.storage.cleanupBasket.removeAll()
+            self.startStorageScan(at: self.storage.storageTargetURL)
         }
     }
 
@@ -679,7 +711,7 @@ final class MedicStore: ObservableObject {
         }
 
         if eligible.count == 1, let single = eligible.first {
-            pendingProcessAction = PendingProcessConfirmation(process: single, force: false)
+            navigation.pendingProcessAction = PendingProcessConfirmation(process: single, force: false)
             return
         }
 
@@ -702,7 +734,7 @@ final class MedicStore: ObservableObject {
                 quitCount += 1
             }
         }
-        selectedProcessPIDsForBatchQuit.removeAll()
+        processesUI.selectedProcessPIDsForBatchQuit.removeAll()
 
         if quitCount > 0 {
             showToast("Sent graceful quit to \(quitCount) app\(quitCount == 1 ? "" : "s") — freeing ~\(ByteFormatterHelper.formatMemory(totalMem)).", isError: false)
@@ -716,8 +748,8 @@ final class MedicStore: ObservableObject {
     }
 
     func promptSmartCareQuickFix() {
-        let cleanupItems = totalSelectedCleanupItems
-        let brokenUserAgents = launchAgents.filter { $0.isBrokenTarget && $0.scope == .userAgent }
+        let cleanupItems = cleanup.totalSelectedCleanupItems
+        let brokenUserAgents = startup.launchAgents.filter { $0.isBrokenTarget && $0.scope == .userAgent }
 
         var urls: [URL] = []
         var sizes: [URL: UInt64] = [:]
@@ -822,7 +854,7 @@ final class MedicStore: ObservableObject {
             return
         }
         let total = safeURLs.reduce(UInt64(0)) { $0 &+ (estimatedSizes[$1] ?? 0) }
-        pendingTrash = PendingTrashConfirmation(
+        navigation.pendingTrash = PendingTrashConfirmation(
             title: title,
             explanation: explanation,
             urls: safeURLs,
@@ -834,8 +866,8 @@ final class MedicStore: ObservableObject {
     }
 
     func executePendingTrash() {
-        guard let req = pendingTrash else { return }
-        pendingTrash = nil
+        guard let req = navigation.pendingTrash else { return }
+        navigation.pendingTrash = nil
 
         let myPID = ProcessInfo.processInfo.processIdentifier
         let bundleIDs = req.bundleIDsToQuit.filter { !$0.isEmpty }
@@ -885,8 +917,8 @@ final class MedicStore: ObservableObject {
     }
 
     func executePendingProcessAction() {
-        guard let req = pendingProcessAction else { return }
-        pendingProcessAction = nil
+        guard let req = navigation.pendingProcessAction else { return }
+        navigation.pendingProcessAction = nil
         let result = processService.quitProcess(req.process, force: req.force)
         switch result {
         case .success(let msg):
@@ -912,25 +944,25 @@ final class MedicStore: ObservableObject {
     }
 
     func toggleCleanupItem(groupKind: CleanupGroupKind, itemID: String) {
-        guard let gIdx = cleanupGroups.firstIndex(where: { $0.kind == groupKind }),
-              let iIdx = cleanupGroups[gIdx].items.firstIndex(where: { $0.id == itemID }) else { return }
-        cleanupGroups[gIdx].items[iIdx].isSelected.toggle()
+        guard let gIdx = cleanup.cleanupGroups.firstIndex(where: { $0.kind == groupKind }),
+              let iIdx = cleanup.cleanupGroups[gIdx].items.firstIndex(where: { $0.id == itemID }) else { return }
+        cleanup.cleanupGroups[gIdx].items[iIdx].isSelected.toggle()
     }
 
     func setCleanupGroupSelection(groupKind: CleanupGroupKind, selected: Bool) {
-        guard let gIdx = cleanupGroups.firstIndex(where: { $0.kind == groupKind }) else { return }
-        for i in cleanupGroups[gIdx].items.indices {
-            cleanupGroups[gIdx].items[i].isSelected = selected
+        guard let gIdx = cleanup.cleanupGroups.firstIndex(where: { $0.kind == groupKind }) else { return }
+        for i in cleanup.cleanupGroups[gIdx].items.indices {
+            cleanup.cleanupGroups[gIdx].items[i].isSelected = selected
         }
     }
 
     func showToast(_ message: String, isError: Bool) {
-        toastMessage = message
-        toastIsError = isError
+        navigation.toastMessage = message
+        navigation.toastIsError = isError
         Task {
             try? await Task.sleep(nanoseconds: 4_500_000_000)
-            if self.toastMessage == message {
-                self.toastMessage = nil
+            if self.navigation.toastMessage == message {
+                self.navigation.toastMessage = nil
             }
         }
     }
@@ -961,7 +993,7 @@ final class MedicStore: ObservableObject {
 
         // Seed live Darwin vitals (or clean Apple M4 showcase vitals when generating public screenshots)
         if sanitizedForPublicDocs {
-            store.vitals = SystemVitalsSnapshot(
+            store.telemetry.vitals = SystemVitalsSnapshot(
                 timestamp: Date(),
                 chipBrand: "Apple M4",
                 totalCores: 10,
@@ -1004,19 +1036,20 @@ final class MedicStore: ObservableObject {
                 vitals.eCoreUsagePercent = 19.8
                 vitals.perCoreUsage = [18, 22, 16, 21, 19, 23, 34, 29, 32, 31]
             }
-            store.vitals = vitals
+            store.telemetry.vitals = vitals
         }
-        store.cpuHistory = [16, 18, 21, 25, 22, 19, 28, 34, 31, 26, 23, 25, 29, 27, 24, 22, 26, 30, 28, 24, 21, 25, 27, 23, 24, 26, 22, 25, 24, 25]
-        store.memoryHistory = [71, 72, 72, 73, 74, 73, 75, 76, 75, 74, 74, 75, 76, 77, 76, 75, 75, 76, 76, 77, 76, 75, 76, 77, 76, 76, 77, 76, 76, 76]
-        store.netDownHistory = [120_000, 480_000, 1_450_000, 3_200_000, 2_100_000, 890_000, 620_000, 1_900_000, 4_100_000, 2_800_000, 1_300_000, 950_000, 740_000, 1_600_000, 2_400_000]
-        store.netUpHistory = [45_000, 90_000, 210_000, 340_000, 180_000, 110_000, 95_000, 260_000, 410_000, 290_000, 140_000, 120_000, 95_000, 190_000, 230_000]
+        store.telemetry.chipBrand = store.telemetry.vitals.chipBrand
+        store.telemetry.cpuHistory = [16, 18, 21, 25, 22, 19, 28, 34, 31, 26, 23, 25, 29, 27, 24, 22, 26, 30, 28, 24, 21, 25, 27, 23, 24, 26, 22, 25, 24, 25]
+        store.telemetry.memoryHistory = [71, 72, 72, 73, 74, 73, 75, 76, 75, 74, 74, 75, 76, 77, 76, 75, 75, 76, 76, 77, 76, 75, 76, 77, 76, 76, 77, 76, 76, 76]
+        store.telemetry.netDownHistory = [120_000, 480_000, 1_450_000, 3_200_000, 2_100_000, 890_000, 620_000, 1_900_000, 4_100_000, 2_800_000, 1_300_000, 950_000, 740_000, 1_600_000, 2_400_000]
+        store.telemetry.netUpHistory = [45_000, 90_000, 210_000, 340_000, 180_000, 110_000, 95_000, 260_000, 410_000, 290_000, 140_000, 120_000, 95_000, 190_000, 230_000]
 
         // Battery (use live if unrestricted, else realistic M4 MacBook Air snapshot)
         let liveBatt = store.batteryService.sample()
         if liveBatt.isPresent && !liveBatt.isTelemetryRestricted {
-            store.battery = liveBatt
+            store.telemetry.battery = liveBatt
         } else {
-            store.battery = BatteryVitals(
+            store.telemetry.battery = BatteryVitals(
                 isPresent: true,
                 isTelemetryRestricted: false,
                 chargePercent: 78,
@@ -1038,9 +1071,9 @@ final class MedicStore: ObservableObject {
         // Processes (clean showcase list for public docs, or live Darwin processes)
         let liveProcs = sanitizedForPublicDocs ? [] : store.processService.sampleProcesses(runningApps: store.buildRunningAppsMap())
         if liveProcs.count >= 8 {
-            store.processes = liveProcs
+            store.telemetry.processes = liveProcs
         } else {
-            store.processes = [
+            store.telemetry.processes = [
                 ProcessRecord(pid: 412, ppid: 1, name: "Google Chrome", executablePath: "/Applications/Google Chrome.app", isGUIApp: true, cpuPercent: 28.4, residentBytes: 1_940_000_000, threadCount: 38, uid: 501, impact: .warning),
                 ProcessRecord(pid: 518, ppid: 1, name: "Docker Desktop", executablePath: "/Applications/Docker.app", isGUIApp: true, cpuPercent: 14.2, residentBytes: 1_420_000_000, threadCount: 44, uid: 501, impact: .warning),
                 ProcessRecord(pid: 804, ppid: 1, name: "Xcode", executablePath: "/Applications/Xcode.app", isGUIApp: true, cpuPercent: 9.8, residentBytes: 980_000_000, threadCount: 29, uid: 501, impact: .advisory),
@@ -1049,7 +1082,7 @@ final class MedicStore: ObservableObject {
                 ProcessRecord(pid: 1102, ppid: 1, name: "node (vite dev)", executablePath: "/opt/homebrew/bin/node", isGUIApp: false, cpuPercent: 1.8, residentBytes: 245_000_000, threadCount: 11, uid: 501, impact: .healthy)
             ]
         }
-        store.selectedProcessPID = store.processes.first?.pid
+        store.processesUI.selectedProcessPID = store.telemetry.processes.first?.pid
 
         // Network & Listening Ports
         var net = sanitizedForPublicDocs ? NetworkSnapshot(primaryIP: "192.168.1.42") : store.networkService.sample(includePorts: true)
@@ -1066,7 +1099,7 @@ final class MedicStore: ObservableObject {
                 ListeningPortItem(port: 11434, bindAddress: "127.0.0.1", isExposedExternally: false, pid: 1344, processName: "ollama", executablePath: "/opt/homebrew/bin/ollama")
             ]
         }
-        store.network = net
+        store.telemetry.network = net
 
         // Rich multi-level Storage X-Ray tree (privacy-safe demo home path)
         let home = URL(fileURLWithPath: "/Users/alex")
@@ -1212,7 +1245,7 @@ final class MedicStore: ObservableObject {
             ExtensionTally(ext: ".pdf", sizeBytes: 2_800_000_000, fileCount: 311)
         ]
 
-        store.storageScanResult = StorageScanResult(
+        store.storage.storageScanResult = StorageScanResult(
             root: rootNode,
             largeFiles: largeFiles,
             categoryTallies: catTallies,
@@ -1220,11 +1253,12 @@ final class MedicStore: ObservableObject {
             totalScannedFiles: 168810,
             durationSeconds: 3.4
         )
-        store.breadcrumbStack = [rootNode]
-        store.selectedStorageNode = libraryNode
+        store.storage.scanRevision &+= 1
+        store.storage.breadcrumbStack = [rootNode]
+        store.storage.selectedStorageNode = libraryNode
 
         // Seed 2 items in DaisyDisk-style Storage Cleanup Basket
-        store.cleanupBasket = [
+        store.storage.cleanupBasket = [
             StorageNode(
                 url: home.appendingPathComponent("Downloads/macOS_SDK_Archive.xip"),
                 name: "macOS_SDK_Archive.xip",
@@ -1285,7 +1319,7 @@ final class MedicStore: ObservableObject {
             AssociatedAppFile(url: home.appendingPathComponent("Library/Preferences/com.spotify.client.plist"), kind: .preferencesAndState, sizeBytes: 8_000)
         ]
 
-        store.installedApps = [
+        store.applications.installedApps = [
             InstalledAppFootprint(
                 name: "Docker Desktop",
                 bundleURL: URL(fileURLWithPath: "/Applications/Docker.app"),
@@ -1384,19 +1418,19 @@ final class MedicStore: ObservableObject {
             )
         ]
 
-        if let firstApp = store.installedApps.first {
+        if let firstApp = store.applications.installedApps.first {
             store.selectAppForInspection(firstApp)
         }
 
-        store.orphanedLeftovers = [
+        store.applications.orphanedLeftovers = [
             OrphanedLeftover(domainName: "com.adobe.CreativeCloud.old", locationKind: "Application Support", url: home.appendingPathComponent("Library/Application Support/com.adobe.CreativeCloud.old"), sizeBytes: 1_840_000_000, lastModified: now.addingTimeInterval(-190 * 86400)),
             OrphanedLeftover(domainName: "com.jetbrains.pycharm.ce", locationKind: "Caches", url: home.appendingPathComponent("Library/Caches/com.jetbrains.pycharm.ce"), sizeBytes: 1_120_000_000, lastModified: now.addingTimeInterval(-140 * 86400)),
             OrphanedLeftover(domainName: "com.loom.desktop", locationKind: "Containers", url: home.appendingPathComponent("Library/Containers/com.loom.desktop"), sizeBytes: 486_000_000, lastModified: now.addingTimeInterval(-230 * 86400))
         ]
-        store.selectedOrphanPaths = Set(store.orphanedLeftovers.map(\.id))
+        store.applications.selectedOrphanPaths = Set(store.applications.orphanedLeftovers.map(\.id))
 
         // Cleanup Rx Groups
-        store.cleanupGroups = [
+        store.cleanup.cleanupGroups = [
             CleanupGroup(
                 kind: .oldInstallers,
                 title: "Old App Installers & Disk Images",
@@ -1437,7 +1471,7 @@ final class MedicStore: ObservableObject {
         ]
 
         // Startup Agents
-        store.launchAgents = [
+        store.startup.launchAgents = [
             LaunchAgentItem(label: "com.loom.desktop.updater", plistURL: home.appendingPathComponent("Library/LaunchAgents/com.loom.desktop.updater.plist"), scope: .userAgent, programPath: "/Applications/Loom.app/Contents/MacOS/LoomUpdater", runAtLoad: true, keepAlive: false, isEnabled: true, isRunningNow: false, isBrokenTarget: true, vendorName: "Loom"),
             LaunchAgentItem(label: "com.google.keystone.agent", plistURL: home.appendingPathComponent("Library/LaunchAgents/com.google.keystone.agent.plist"), scope: .userAgent, programPath: "/Library/Google/GoogleSoftwareUpdate/GoogleSoftwareUpdate.bundle", runAtLoad: true, keepAlive: false, isEnabled: true, isRunningNow: true, isBrokenTarget: false, vendorName: "Google"),
             LaunchAgentItem(label: "com.spotify.webhelper", plistURL: home.appendingPathComponent("Library/LaunchAgents/com.spotify.webhelper.plist"), scope: .userAgent, programPath: "/Applications/Spotify.app/Contents/MacOS/SpotifyWebHelper", runAtLoad: true, keepAlive: false, isEnabled: false, isRunningNow: false, isBrokenTarget: false, vendorName: "Spotify"),

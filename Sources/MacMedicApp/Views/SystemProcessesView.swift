@@ -2,18 +2,22 @@ import SwiftUI
 import MacMedicCore
 
 struct SystemProcessesView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    let telemetry: TelemetryStore
+    @Bindable var processesUI: ProcessesUIStore
+    let startup: StartupStore
+    let navigation: NavigationUIStore
 
     private var filteredProcesses: [ProcessRecord] {
-        let query = store.processSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let base = store.processes.filter { proc in
+        let query = processesUI.processSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let base = telemetry.processes.filter { proc in
             // In Friendly Default View (when not searching and toggle is off), hide quiet background daemons
-            if !store.showAllBackgroundProcesses && query.isEmpty {
+            if !processesUI.showAllBackgroundProcesses && query.isEmpty {
                 let isNotable = proc.isGUIApp || proc.residentBytes >= 150_000_000 || proc.cpuPercent >= 10.0
                 if !isNotable { return false }
             }
 
-            switch store.processFilter {
+            switch processesUI.processFilter {
             case .all:
                 break
             case .appsOnly:
@@ -29,7 +33,7 @@ struct SystemProcessesView: View {
                 || proc.executablePath.lowercased().contains(query)
         }
 
-        switch store.processSort {
+        switch processesUI.processSort {
         case .memory:
             return base.sorted { $0.residentBytes > $1.residentBytes }
         case .cpu:
@@ -42,16 +46,16 @@ struct SystemProcessesView: View {
     }
 
     private var selectedProcess: ProcessRecord? {
-        if let pid = store.selectedProcessPID,
-           let match = store.processes.first(where: { $0.pid == pid }) {
+        if let pid = processesUI.selectedProcessPID,
+           let match = telemetry.processes.first(where: { $0.pid == pid }) {
             return match
         }
-        return filteredProcesses.first ?? store.processes.first
+        return filteredProcesses.first ?? telemetry.processes.first
     }
 
     private var selectedBatchProcesses: [ProcessRecord] {
-        store.processes.filter {
-            !$0.isProtectedSystemProcess && store.selectedProcessPIDsForBatchQuit.contains($0.pid)
+        telemetry.processes.filter {
+            !$0.isProtectedSystemProcess && processesUI.selectedProcessPIDsForBatchQuit.contains($0.pid)
         }
     }
 
@@ -60,17 +64,17 @@ struct SystemProcessesView: View {
     }
 
     private var heavyQuittableProcesses: [ProcessRecord] {
-        store.processes.filter {
+        telemetry.processes.filter {
             !$0.isProtectedSystemProcess && ($0.residentBytes >= 500_000_000 || $0.cpuPercent >= 25.0)
         }
     }
 
     private var brokenStartupCount: Int {
-        store.launchAgents.filter(\.isBrokenTarget).count
+        startup.launchAgents.filter(\.isBrokenTarget).count
     }
 
     private var enabledUserLoginCount: Int {
-        store.launchAgents.filter { $0.scope == .userAgent && $0.isEnabled }.count
+        startup.launchAgents.filter { $0.scope == .userAgent && $0.isEnabled }.count
     }
 
     var body: some View {
@@ -84,8 +88,8 @@ struct SystemProcessesView: View {
                 .fill(MedicTheme.hairline)
                 .frame(height: 1)
 
-            if store.speedSubTab == 1 {
-                StartupAgentsView(store: store)
+            if processesUI.speedSubTab == 1 {
+                StartupAgentsView(store: store, startup: startup)
             } else {
                 runningAppsAndMemoryStage
             }
@@ -124,13 +128,13 @@ struct SystemProcessesView: View {
 
             Spacer()
 
-            if store.speedSubTab == 0 {
+            if processesUI.speedSubTab == 0 {
                 HStack(spacing: 12) {
                     HStack(spacing: 5) {
                         Circle()
-                            .fill(store.vitals.cpuTotalPercent >= 70 ? MedicTheme.amber : MedicTheme.emerald)
+                            .fill(telemetry.vitals.cpuTotalPercent >= 70 ? MedicTheme.amber : MedicTheme.emerald)
                             .frame(width: 7, height: 7)
-                        Text("CPU \(String(format: "%.0f%%", store.vitals.cpuTotalPercent))")
+                        Text("CPU \(String(format: "%.0f%%", telemetry.vitals.cpuTotalPercent))")
                             .font(.system(size: 12, weight: .semibold))
                             .monospacedDigit()
                             .foregroundStyle(MedicTheme.textPrimary)
@@ -155,10 +159,10 @@ struct SystemProcessesView: View {
         badgeText: String?,
         badgeColor: Color
     ) -> some View {
-        let active = store.speedSubTab == index
+        let active = processesUI.speedSubTab == index
         return Button {
             withAnimation(.easeOut(duration: 0.16)) {
-                store.speedSubTab = index
+                processesUI.speedSubTab = index
             }
         } label: {
             HStack(spacing: 7) {
@@ -254,7 +258,7 @@ struct SystemProcessesView: View {
     // MARK: - Unified Memory & Swap Relief Studio Card
 
     private var memoryReliefStudioCard: some View {
-        let mem = store.vitals.memory
+        let mem = telemetry.vitals.memory
         let total = max(1.0, Double(mem.totalBytes))
         let wiredFrac = Double(mem.wiredBytes) / total
         let appFrac = Double(mem.appBytes) / total
@@ -287,7 +291,7 @@ struct SystemProcessesView: View {
                 if !selectedBatchProcesses.isEmpty {
                     HStack(spacing: 8) {
                         MedicActionButton("Clear", tone: .subtle, isCompact: true) {
-                            store.selectedProcessPIDsForBatchQuit.removeAll()
+                            processesUI.selectedProcessPIDsForBatchQuit.removeAll()
                         }
 
                         MedicActionButton(
@@ -325,7 +329,7 @@ struct SystemProcessesView: View {
                                 tone: .subtle,
                                 isCompact: true
                             ) {
-                                store.selectedProcessPIDsForBatchQuit = Set(heavyQuittableProcesses.map(\.pid))
+                                processesUI.selectedProcessPIDsForBatchQuit = Set(heavyQuittableProcesses.map(\.pid))
                             }
                         }
                     }
@@ -427,13 +431,13 @@ struct SystemProcessesView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(MedicTheme.textSecondary)
-                TextField("Search apps or processes…", text: $store.processSearch)
+                TextField("Search apps or processes…", text: $processesUI.processSearch)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12.5))
                     .foregroundStyle(MedicTheme.textPrimary)
-                if !store.processSearch.isEmpty {
+                if !processesUI.processSearch.isEmpty {
                     Button {
-                        store.processSearch = ""
+                        processesUI.processSearch = ""
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .font(.system(size: 12))
@@ -456,9 +460,9 @@ struct SystemProcessesView: View {
 
             HStack(spacing: 2) {
                 ForEach(ProcessFilterMode.allCases) { mode in
-                    let active = store.processFilter == mode
+                    let active = processesUI.processFilter == mode
                     Button {
-                        store.processFilter = mode
+                        processesUI.processFilter = mode
                     } label: {
                         Text(mode.rawValue)
                             .font(.system(size: 12, weight: active ? .semibold : .medium))
@@ -490,27 +494,27 @@ struct SystemProcessesView: View {
             // Friendly vs Power User Background Processes Toggle Pill
             Button {
                 withAnimation(.easeOut(duration: 0.16)) {
-                    store.showAllBackgroundProcesses.toggle()
+                    processesUI.showAllBackgroundProcesses.toggle()
                 }
             } label: {
                 HStack(spacing: 6) {
                     Circle()
-                        .fill(store.showAllBackgroundProcesses ? MedicTheme.cyan : MedicTheme.textSecondary.opacity(0.45))
+                        .fill(processesUI.showAllBackgroundProcesses ? MedicTheme.cyan : MedicTheme.textSecondary.opacity(0.45))
                         .frame(width: 6, height: 6)
                     Text("Show All Background Processes")
-                        .font(.system(size: 11.5, weight: store.showAllBackgroundProcesses ? .semibold : .medium))
-                        .foregroundStyle(store.showAllBackgroundProcesses ? MedicTheme.textPrimary : MedicTheme.textSecondary)
+                        .font(.system(size: 11.5, weight: processesUI.showAllBackgroundProcesses ? .semibold : .medium))
+                        .foregroundStyle(processesUI.showAllBackgroundProcesses ? MedicTheme.textPrimary : MedicTheme.textSecondary)
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
-                    Text("\(filteredProcesses.count)/\(store.processes.count)")
+                    Text("\(filteredProcesses.count)/\(telemetry.processes.count)")
                         .font(.system(size: 10.5, weight: .semibold))
                         .monospacedDigit()
-                        .foregroundStyle(store.showAllBackgroundProcesses ? MedicTheme.cyan : MedicTheme.textSecondary)
+                        .foregroundStyle(processesUI.showAllBackgroundProcesses ? MedicTheme.cyan : MedicTheme.textSecondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1.5)
                         .background(
                             Capsule().fill(
-                                store.showAllBackgroundProcesses
+                                processesUI.showAllBackgroundProcesses
                                     ? MedicTheme.cyan.opacity(0.16)
                                     : MedicTheme.panelBG
                             )
@@ -520,12 +524,12 @@ struct SystemProcessesView: View {
                 .padding(.vertical, 5.5)
                 .background(
                     Capsule()
-                        .fill(store.showAllBackgroundProcesses ? MedicTheme.cyan.opacity(0.12) : MedicTheme.surfaceBG)
+                        .fill(processesUI.showAllBackgroundProcesses ? MedicTheme.cyan.opacity(0.12) : MedicTheme.surfaceBG)
                 )
                 .overlay(
                     Capsule()
                         .strokeBorder(
-                            store.showAllBackgroundProcesses ? MedicTheme.cyan.opacity(0.45) : MedicTheme.hairline,
+                            processesUI.showAllBackgroundProcesses ? MedicTheme.cyan.opacity(0.45) : MedicTheme.hairline,
                             lineWidth: 1
                         )
                 )
@@ -543,7 +547,7 @@ struct SystemProcessesView: View {
             sortHeaderButton("App / Process", field: .name)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
-            if store.showAllBackgroundProcesses {
+            if processesUI.showAllBackgroundProcesses {
                 Text("PID")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(MedicTheme.textSecondary)
@@ -556,7 +560,7 @@ struct SystemProcessesView: View {
             sortHeaderButton("Memory", field: .memory)
                 .frame(width: 88, alignment: .trailing)
 
-            if store.showAllBackgroundProcesses {
+            if processesUI.showAllBackgroundProcesses {
                 sortHeaderButton("Threads", field: .threads)
                     .frame(width: 58, alignment: .trailing)
             }
@@ -567,9 +571,9 @@ struct SystemProcessesView: View {
     }
 
     private func sortHeaderButton(_ title: String, field: ProcessSortField) -> some View {
-        let isSorted = store.processSort == field
+        let isSorted = processesUI.processSort == field
         return Button {
-            store.processSort = field
+            processesUI.processSort = field
         } label: {
             HStack(spacing: 4) {
                 Text(title)
@@ -586,7 +590,7 @@ struct SystemProcessesView: View {
 
     private func processRow(_ proc: ProcessRecord) -> some View {
         let isSelected = selectedProcess?.pid == proc.pid
-        let isChecked = store.selectedProcessPIDsForBatchQuit.contains(proc.pid)
+        let isChecked = processesUI.selectedProcessPIDsForBatchQuit.contains(proc.pid)
         let isHeavyMemory = proc.residentBytes >= 1_000_000_000
         let isHighCPU = proc.cpuPercent >= 25.0
 
@@ -605,7 +609,7 @@ struct SystemProcessesView: View {
             }
 
             Button {
-                store.selectedProcessPID = proc.pid
+                processesUI.selectedProcessPID = proc.pid
             } label: {
                 HStack(spacing: 11) {
                     AppIconView(
@@ -639,7 +643,7 @@ struct SystemProcessesView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
 
-                    if store.showAllBackgroundProcesses {
+                    if processesUI.showAllBackgroundProcesses {
                         Text(String(proc.pid))
                             .font(.system(size: 11.5, design: .monospaced))
                             .monospacedDigit()
@@ -663,7 +667,7 @@ struct SystemProcessesView: View {
                         .foregroundStyle(isHeavyMemory ? MedicTheme.textPrimary : MedicTheme.textPrimary.opacity(0.9))
                         .frame(width: 88, alignment: .trailing)
 
-                    if store.showAllBackgroundProcesses {
+                    if processesUI.showAllBackgroundProcesses {
                         Text(String(proc.threadCount))
                             .font(.system(size: 11.5))
                             .monospacedDigit()
@@ -697,7 +701,7 @@ struct SystemProcessesView: View {
             Text("No matching apps or processes")
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundStyle(MedicTheme.textPrimary)
-            Text(store.showAllBackgroundProcesses
+            Text(processesUI.showAllBackgroundProcesses
                  ? "Try clearing your search filter."
                  : "Toggle \"Show All Background Processes\" to inspect quiet macOS services.")
                 .font(.system(size: 12))
@@ -735,10 +739,10 @@ struct SystemProcessesView: View {
 
     private func toggleBatchSelection(_ proc: ProcessRecord) {
         guard !proc.isProtectedSystemProcess else { return }
-        if store.selectedProcessPIDsForBatchQuit.contains(proc.pid) {
-            store.selectedProcessPIDsForBatchQuit.remove(proc.pid)
+        if processesUI.selectedProcessPIDsForBatchQuit.contains(proc.pid) {
+            processesUI.selectedProcessPIDsForBatchQuit.remove(proc.pid)
         } else {
-            store.selectedProcessPIDsForBatchQuit.insert(proc.pid)
+            processesUI.selectedProcessPIDsForBatchQuit.insert(proc.pid)
         }
     }
 
@@ -747,7 +751,7 @@ struct SystemProcessesView: View {
     private func processInspector(_ proc: ProcessRecord) -> some View {
         let isHeavyMem = proc.residentBytes >= 1_000_000_000
         let isHighCPU = proc.cpuPercent >= 25.0
-        let isChecked = store.selectedProcessPIDsForBatchQuit.contains(proc.pid)
+        let isChecked = processesUI.selectedProcessPIDsForBatchQuit.contains(proc.pid)
 
         return ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -846,10 +850,10 @@ struct SystemProcessesView: View {
                     } else {
                         HStack(spacing: 8) {
                             MedicActionButton("Quit Gracefully", icon: "power", tone: .primary, isCompact: true) {
-                                store.pendingProcessAction = PendingProcessConfirmation(process: proc, force: false)
+                                navigation.pendingProcessAction = PendingProcessConfirmation(process: proc, force: false)
                             }
                             MedicActionButton("Force Quit…", icon: "xmark.octagon", tone: .destructive, isCompact: true) {
-                                store.pendingProcessAction = PendingProcessConfirmation(process: proc, force: true)
+                                navigation.pendingProcessAction = PendingProcessConfirmation(process: proc, force: true)
                             }
                         }
 
