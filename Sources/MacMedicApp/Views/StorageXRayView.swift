@@ -33,10 +33,12 @@ struct StorageXRayView: View {
                                 case .treemap:
                                     TreemapCanvasView(
                                         rootNode: activeRoot,
+                                        canStepUp: store.breadcrumbStack.count > 1,
                                         basketNodeIDs: basketNodeIDs,
                                         hoveredNode: $store.hoveredStorageNode,
                                         selectedNode: $store.selectedStorageNode,
-                                        onDrillDown: { store.drillIntoStorageNode($0) }
+                                        onDrillDown: { store.drillIntoStorageNode($0) },
+                                        onStepUp: { store.stepUpStorageLevel() }
                                     )
                                 case .sunburst:
                                     SunburstCanvasView(
@@ -360,10 +362,14 @@ struct StorageXRayView: View {
 
 struct TreemapCanvasView: View {
     let rootNode: StorageNode
+    let canStepUp: Bool
     let basketNodeIDs: Set<String>
     @Binding var hoveredNode: StorageNode?
     @Binding var selectedNode: StorageNode?
     let onDrillDown: (StorageNode) -> Void
+    let onStepUp: () -> Void
+
+    @FocusState private var isCanvasFocused: Bool
 
     var body: some View {
         GeometryReader { geo in
@@ -486,8 +492,25 @@ struct TreemapCanvasView: View {
                                     )
                                 }
 
-                                // 6. Crisp white spotlight ring on hover / selection
-                                if isFocused {
+                                // 6. Crisp white spotlight ring on hover / selection & high-contrast keyboard focus ring
+                                let isKeyboardFocused = isCanvasFocused && isSelected
+                                if isKeyboardFocused {
+                                    ctx.stroke(
+                                        path,
+                                        with: .color(MedicTheme.cyan.opacity(0.42)),
+                                        lineWidth: 5.0
+                                    )
+                                    ctx.stroke(
+                                        path,
+                                        with: .color(MedicTheme.cyan),
+                                        lineWidth: 2.5
+                                    )
+                                    ctx.stroke(
+                                        path,
+                                        with: .color(Color.white.opacity(0.98)),
+                                        lineWidth: 1.4
+                                    )
+                                } else if isFocused {
                                     ctx.stroke(
                                         path,
                                         with: .color(Color.white.opacity(isHovered ? 0.28 : 0.18)),
@@ -602,7 +625,7 @@ struct TreemapCanvasView: View {
 
                                         // Subtle bottom metadata on large tiles
                                         if r.width > 170 && r.height > 88 {
-                                            let isDrillable = tile.node.isDirectory && !tile.node.isPackage && !tile.node.children.isEmpty
+                                            let isDrillable = VisualizationLayoutEngine.isDrillable(tile.node)
                                             let metaLabel = isDrillable
                                                 ? "\(tile.node.fileCount.formatted()) items · Double-click to open"
                                                 : "\(tile.node.fileCount.formatted()) items"
@@ -645,8 +668,24 @@ struct TreemapCanvasView: View {
                                     }
                                 }
                             }
+
+                            if isCanvasFocused {
+                                let frameRect = insetRect.insetBy(dx: -2, dy: -2)
+                                let focusFrame = Path(roundedRect: frameRect, cornerRadius: MedicTheme.radiusMD + 2)
+                                ctx.stroke(
+                                    focusFrame,
+                                    with: .color(MedicTheme.cyan.opacity(0.88)),
+                                    lineWidth: 2.0
+                                )
+                            }
                         }
                         .contentShape(Rectangle())
+                        .focusable()
+                        .focused($isCanvasFocused)
+                        .focusEffectDisabled()
+                        .onKeyPress { press in
+                            handleKeyPress(press, rects: rects)
+                        }
                         .onContinuousHover { phase in
                             switch phase {
                             case .active(let pt):
@@ -656,11 +695,10 @@ struct TreemapCanvasView: View {
                             }
                         }
                         .onTapGesture { location in
+                            isCanvasFocused = true
                             if let hit = rects.first(where: { $0.cgRect.contains(location) }) {
                                 if selectedNode?.id == hit.node.id
-                                    && hit.node.isDirectory
-                                    && !hit.node.isPackage
-                                    && !hit.node.children.isEmpty {
+                                    && VisualizationLayoutEngine.isDrillable(hit.node) {
                                     onDrillDown(hit.node)
                                 } else {
                                     selectedNode = hit.node
@@ -670,13 +708,65 @@ struct TreemapCanvasView: View {
                         .simultaneousGesture(
                             TapGesture(count: 2).onEnded {
                                 if let sel = selectedNode,
-                                   sel.isDirectory,
-                                   !sel.isPackage,
-                                   !sel.children.isEmpty {
+                                   VisualizationLayoutEngine.isDrillable(sel) {
                                     onDrillDown(sel)
                                 }
                             }
                         )
+                        .accessibilityElement(children: .contain)
+                        .accessibilityLabel("Storage treemap for \(rootNode.name)")
+                        .accessibilityChildren {
+                            ZStack(alignment: .topLeading) {
+                                ForEach(rects) { tile in
+                                    let isSelected = selectedNode?.id == tile.node.id
+                                    let isBasketed = basketNodeIDs.contains(tile.node.id)
+                                    let isDrillable = VisualizationLayoutEngine.isDrillable(tile.node)
+                                    Color.clear
+                                        .frame(width: max(1, tile.width), height: max(1, tile.height))
+                                        .offset(x: tile.x, y: tile.y)
+                                        .accessibilityElement(children: .ignore)
+                                        .accessibilityLabel(
+                                            VisualizationLayoutEngine.accessibilityLabel(
+                                                for: tile.node,
+                                                fractionOfParent: tile.fractionOfParent,
+                                                isInBasket: isBasketed
+                                            )
+                                        )
+                                        .accessibilityHint(VisualizationLayoutEngine.accessibilityHint(for: tile.node))
+                                        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                                        .accessibilityAction {
+                                            selectedNode = tile.node
+                                            hoveredNode = nil
+                                            if isDrillable {
+                                                onDrillDown(tile.node)
+                                            }
+                                        }
+                                        .accessibilityAction(named: "Select Item") {
+                                            selectedNode = tile.node
+                                            hoveredNode = nil
+                                        }
+                                        .modifier(
+                                            StorageDrillInActionModifier(isDrillable: isDrillable) {
+                                                selectedNode = tile.node
+                                                hoveredNode = nil
+                                                onDrillDown(tile.node)
+                                            }
+                                        )
+                                }
+                            }
+                            .frame(
+                                width: geo.size.width,
+                                height: max(10, geo.size.height - legendHeight),
+                                alignment: .topLeading
+                            )
+                        }
+                        .onChange(of: rootNode.id) { _, _ in
+                            if let sel = selectedNode,
+                               rects.contains(where: { $0.node.id == sel.id }) {
+                                return
+                            }
+                            selectedNode = rects.first?.node
+                        }
                     }
                 }
 
@@ -709,7 +799,7 @@ struct TreemapCanvasView: View {
                         if geo.size.width >= 640 {
                             Text("·")
                                 .foregroundStyle(MedicTheme.textSecondary.opacity(0.45))
-                            Text("Double-click folder to open")
+                            Text("Double-click or Return to open · Arrows to navigate")
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(MedicTheme.textSecondary.opacity(0.75))
                                 .lineLimit(1)
@@ -720,6 +810,42 @@ struct TreemapCanvasView: View {
                 }
                 .frame(width: geo.size.width, height: legendHeight)
             }
+        }
+    }
+
+    private func handleKeyPress(_ press: KeyPress, rects: [TreemapRect]) -> KeyPress.Result {
+        switch press.key {
+        case .rightArrow, .downArrow:
+            guard let next = VisualizationLayoutEngine.nextTreemapNode(
+                in: rects,
+                currentID: selectedNode?.id,
+                step: 1
+            ) else { return .ignored }
+            selectedNode = next
+            hoveredNode = nil
+            return .handled
+        case .leftArrow, .upArrow:
+            guard let prev = VisualizationLayoutEngine.nextTreemapNode(
+                in: rects,
+                currentID: selectedNode?.id,
+                step: -1
+            ) else { return .ignored }
+            selectedNode = prev
+            hoveredNode = nil
+            return .handled
+        case .return, .space:
+            guard let sel = selectedNode,
+                  VisualizationLayoutEngine.isDrillable(sel) else {
+                return .ignored
+            }
+            onDrillDown(sel)
+            return .handled
+        case .escape, .delete:
+            guard canStepUp else { return .ignored }
+            onStepUp()
+            return .handled
+        default:
+            return .ignored
         }
     }
 
@@ -746,6 +872,8 @@ struct SunburstCanvasView: View {
     @Binding var selectedNode: StorageNode?
     let onDrillDown: (StorageNode) -> Void
     let onStepUp: () -> Void
+
+    @FocusState private var isCanvasFocused: Bool
 
     var body: some View {
         let arcs = VisualizationLayoutEngine.sunburstArcs(root: rootNode, maxDepth: 3, minAngleRadians: 0.02)
@@ -864,8 +992,25 @@ struct SunburstCanvasView: View {
                                 )
                             )
 
-                            // Crisp border / spotlight ring / basket highlight
-                            if isHighlighted {
+                            // Crisp border / spotlight ring / basket highlight / keyboard focus ring
+                            let isKeyboardFocused = isCanvasFocused && isSelected
+                            if isKeyboardFocused {
+                                ctx.stroke(
+                                    path,
+                                    with: .color(MedicTheme.cyan.opacity(0.45)),
+                                    lineWidth: 5.0
+                                )
+                                ctx.stroke(
+                                    path,
+                                    with: .color(MedicTheme.cyan),
+                                    lineWidth: 2.5
+                                )
+                                ctx.stroke(
+                                    path,
+                                    with: .color(Color.white.opacity(0.98)),
+                                    lineWidth: 1.5
+                                )
+                            } else if isHighlighted {
                                 ctx.stroke(
                                     path,
                                     with: .color(Color.white.opacity(0.96)),
@@ -885,8 +1030,29 @@ struct SunburstCanvasView: View {
                                 )
                             }
                         }
+
+                        if isCanvasFocused {
+                            let focusR = outerRadius + 4
+                            let focusRect = CGRect(
+                                x: center.x - focusR,
+                                y: center.y - focusR,
+                                width: focusR * 2,
+                                height: focusR * 2
+                            )
+                            ctx.stroke(
+                                Path(ellipseIn: focusRect),
+                                with: .color(MedicTheme.cyan.opacity(0.88)),
+                                lineWidth: 2.0
+                            )
+                        }
                     }
                     .contentShape(Rectangle())
+                    .focusable()
+                    .focused($isCanvasFocused)
+                    .focusEffectDisabled()
+                    .onKeyPress { press in
+                        handleKeyPress(press, arcs: arcs)
+                    }
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let pt):
@@ -902,6 +1068,7 @@ struct SunburstCanvasView: View {
                         }
                     }
                     .onTapGesture { pt in
+                        isCanvasFocused = true
                         let dist = hypot(pt.x - center.x, pt.y - center.y)
                         if dist <= innerHubRadius {
                             if canStepUp { onStepUp() }
@@ -915,9 +1082,7 @@ struct SunburstCanvasView: View {
                             arcs: arcs
                         ) {
                             if selectedNode?.id == hit.id
-                                && hit.isDirectory
-                                && !hit.isPackage
-                                && !hit.children.isEmpty {
+                                && VisualizationLayoutEngine.isDrillable(hit) {
                                 onDrillDown(hit)
                             } else {
                                 selectedNode = hit
@@ -927,13 +1092,71 @@ struct SunburstCanvasView: View {
                     .simultaneousGesture(
                         TapGesture(count: 2).onEnded {
                             if let sel = selectedNode,
-                               sel.isDirectory,
-                               !sel.isPackage,
-                               !sel.children.isEmpty {
+                               VisualizationLayoutEngine.isDrillable(sel) {
                                 onDrillDown(sel)
                             }
                         }
                     )
+                    .accessibilityElement(children: .contain)
+                    .accessibilityLabel("Storage sunburst for \(rootNode.name)")
+                    .accessibilityChildren {
+                        ZStack(alignment: .topLeading) {
+                            ForEach(arcs) { arc in
+                                let bounds = sunburstArcBoundingRect(
+                                    arc: arc,
+                                    center: center,
+                                    innerHubRadius: innerHubRadius,
+                                    ringStep: ringStep
+                                )
+                                let isSelected = selectedNode?.id == arc.node.id
+                                let isBasketed = basketNodeIDs.contains(arc.node.id)
+                                let isDrillable = VisualizationLayoutEngine.isDrillable(arc.node)
+                                Color.clear
+                                    .frame(width: bounds.width, height: bounds.height)
+                                    .offset(x: bounds.minX, y: bounds.minY)
+                                    .accessibilityElement(children: .ignore)
+                                    .accessibilityLabel(
+                                        VisualizationLayoutEngine.accessibilityLabel(
+                                            for: arc.node,
+                                            fractionOfParent: arc.fractionOfRoot,
+                                            isInBasket: isBasketed
+                                        )
+                                    )
+                                    .accessibilityHint(VisualizationLayoutEngine.accessibilityHint(for: arc.node))
+                                    .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+                                    .accessibilityAction {
+                                        selectedNode = arc.node
+                                        hoveredNode = nil
+                                        if isDrillable {
+                                            onDrillDown(arc.node)
+                                        }
+                                    }
+                                    .accessibilityAction(named: "Select Item") {
+                                        selectedNode = arc.node
+                                        hoveredNode = nil
+                                    }
+                                    .modifier(
+                                        StorageDrillInActionModifier(isDrillable: isDrillable) {
+                                            selectedNode = arc.node
+                                            hoveredNode = nil
+                                            onDrillDown(arc.node)
+                                        }
+                                    )
+                            }
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                    }
+                    .onChange(of: rootNode.id) { _, _ in
+                        if let sel = selectedNode,
+                           arcs.contains(where: { $0.node.id == sel.id }) {
+                            return
+                        }
+                        selectedNode = VisualizationLayoutEngine.nextSunburstSibling(
+                            in: arcs,
+                            currentID: nil,
+                            step: 1
+                        ) ?? rootNode.children.first
+                    }
 
                     // Center Glass Hub
                     sunburstCenterHub(radius: innerHubRadius)
@@ -979,7 +1202,7 @@ struct SunburstCanvasView: View {
                                     selectedNode = child
                                 },
                                 onDrillIn: {
-                                    if child.isDirectory && !child.isPackage && !child.children.isEmpty {
+                                    if VisualizationLayoutEngine.isDrillable(child) {
                                         onDrillDown(child)
                                     }
                                 }
@@ -988,7 +1211,7 @@ struct SunburstCanvasView: View {
                     }
                 }
 
-                Text("Click to inspect · Double-click to drill in")
+                Text("Click to inspect · Double-click or Return to drill in")
                     .font(.system(size: 10.5))
                     .foregroundStyle(MedicTheme.textSecondary.opacity(0.8))
                     .lineLimit(1)
@@ -1010,7 +1233,7 @@ struct SunburstCanvasView: View {
 
     @ViewBuilder
     private func sunburstCenterHub(radius: CGFloat) -> some View {
-        let focus = hoveredNode ?? rootNode
+        let focus = hoveredNode ?? selectedNode ?? rootNode
         let isShowingRoot = focus.id == rootNode.id
         let sharePct = isShowingRoot
             ? 100.0
@@ -1128,6 +1351,96 @@ struct SunburstCanvasView: View {
         }
         return arcs.first(where: { $0.depth == depth && angle >= $0.startAngleRadians && angle <= $0.endAngleRadians })?.node
     }
+
+    private func handleKeyPress(_ press: KeyPress, arcs: [SunburstArc]) -> KeyPress.Result {
+        switch press.key {
+        case .rightArrow:
+            guard let next = VisualizationLayoutEngine.nextSunburstSibling(
+                in: arcs,
+                currentID: selectedNode?.id,
+                step: 1
+            ) else { return .ignored }
+            selectedNode = next
+            hoveredNode = nil
+            return .handled
+        case .leftArrow:
+            guard let prev = VisualizationLayoutEngine.nextSunburstSibling(
+                in: arcs,
+                currentID: selectedNode?.id,
+                step: -1
+            ) else { return .ignored }
+            selectedNode = prev
+            hoveredNode = nil
+            return .handled
+        case .upArrow:
+            guard let outer = VisualizationLayoutEngine.stepSunburstDepth(
+                in: arcs,
+                currentID: selectedNode?.id,
+                deltaDepth: 1
+            ) else { return .ignored }
+            selectedNode = outer
+            hoveredNode = nil
+            return .handled
+        case .downArrow:
+            guard let inner = VisualizationLayoutEngine.stepSunburstDepth(
+                in: arcs,
+                currentID: selectedNode?.id,
+                deltaDepth: -1
+            ) else { return .ignored }
+            selectedNode = inner
+            hoveredNode = nil
+            return .handled
+        case .return, .space:
+            guard let sel = selectedNode,
+                  VisualizationLayoutEngine.isDrillable(sel) else {
+                return .ignored
+            }
+            onDrillDown(sel)
+            return .handled
+        case .escape, .delete:
+            guard canStepUp else { return .ignored }
+            onStepUp()
+            return .handled
+        default:
+            return .ignored
+        }
+    }
+
+    private func sunburstArcBoundingRect(
+        arc: SunburstArc,
+        center: CGPoint,
+        innerHubRadius: CGFloat,
+        ringStep: CGFloat
+    ) -> CGRect {
+        let r0 = innerHubRadius + CGFloat(arc.depth - 1) * ringStep + 2.5
+        let r1 = innerHubRadius + CGFloat(arc.depth) * ringStep - 2.5
+        guard r1 > r0 + 1 else {
+            return CGRect(x: center.x, y: center.y, width: 1, height: 1)
+        }
+        var path = Path()
+        path.addArc(
+            center: center,
+            radius: r1,
+            startAngle: .radians(arc.startAngleRadians),
+            endAngle: .radians(arc.endAngleRadians),
+            clockwise: false
+        )
+        path.addArc(
+            center: center,
+            radius: r0,
+            startAngle: .radians(arc.endAngleRadians),
+            endAngle: .radians(arc.startAngleRadians),
+            clockwise: true
+        )
+        path.closeSubpath()
+        let rect = path.boundingRect
+        return CGRect(
+            x: rect.minX,
+            y: rect.minY,
+            width: max(1, rect.width),
+            height: max(1, rect.height)
+        )
+    }
 }
 
 private struct SunburstTopFolderRow: View {
@@ -1141,104 +1454,147 @@ private struct SunburstTopFolderRow: View {
     let onDrillIn: () -> Void
 
     @StateObject private var hover = StorageHoverState()
+    @FocusState private var isRowFocused: Bool
 
     private var isDrillable: Bool {
-        node.isDirectory && !node.isPackage && !node.children.isEmpty
+        VisualizationLayoutEngine.isDrillable(node)
     }
 
     var body: some View {
-        let active = isSelected || hover.isHovered || isHoveredFromCanvas
+        let active = isSelected || hover.isHovered || isHoveredFromCanvas || isRowFocused
         let color = MedicTheme.color(for: node.category)
 
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 8) {
-                Circle()
-                    .fill(color)
-                    .frame(width: 8, height: 8)
-                    .shadow(color: color.opacity(active ? 0.55 : 0.0), radius: 3)
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(color)
+                        .frame(width: 8, height: 8)
+                        .shadow(color: color.opacity(active ? 0.55 : 0.0), radius: 3)
 
-                Text(node.name)
-                    .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                    .foregroundStyle(MedicTheme.textPrimary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    Text(node.name)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                        .foregroundStyle(MedicTheme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
 
-                if isInBasket {
-                    Image(systemName: "tray.full.fill")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(MedicTheme.medicalRed)
+                    if isInBasket {
+                        Image(systemName: "tray.full.fill")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(MedicTheme.medicalRed)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Text(ByteFormatterHelper.formatBytes(node.sizeBytes))
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(MedicTheme.textPrimary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    Text(sharePercent >= 1 ? String(format: "%.0f%%", sharePercent) : "<1%")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(MedicTheme.textSecondary)
+                        .frame(width: 30, alignment: .trailing)
+                        .fixedSize(horizontal: true, vertical: false)
+
+                    if isDrillable {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(active ? MedicTheme.textPrimary.opacity(0.85) : MedicTheme.textSecondary.opacity(0.35))
+                    }
                 }
 
-                Spacer(minLength: 4)
-
-                Text(ByteFormatterHelper.formatBytes(node.sizeBytes))
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .monospacedDigit()
-                    .foregroundStyle(MedicTheme.textPrimary)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                Text(sharePercent >= 1 ? String(format: "%.0f%%", sharePercent) : "<1%")
-                    .font(.system(size: 10.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(MedicTheme.textSecondary)
-                    .frame(width: 30, alignment: .trailing)
-                    .fixedSize(horizontal: true, vertical: false)
-
-                if isDrillable {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(active ? MedicTheme.textPrimary.opacity(0.85) : MedicTheme.textSecondary.opacity(0.35))
-                }
-            }
-
-            // Micro proportional share bar
-            GeometryReader { barGeo in
-                let fraction = max(0.02, min(1.0, sharePercent / 100.0))
-                ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(Color.white.opacity(0.06))
-                    Capsule()
-                        .fill(
-                            LinearGradient(
-                                colors: [color, color.opacity(0.70)],
-                                startPoint: .leading,
-                                endPoint: .trailing
+                // Micro proportional share bar
+                GeometryReader { barGeo in
+                    let fraction = max(0.02, min(1.0, sharePercent / 100.0))
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.white.opacity(0.06))
+                        Capsule()
+                            .fill(
+                                LinearGradient(
+                                    colors: [color, color.opacity(0.70)],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
                             )
-                        )
-                        .frame(width: max(4, barGeo.size.width * CGFloat(fraction)))
+                            .frame(width: max(4, barGeo.size.width * CGFloat(fraction)))
+                    }
                 }
+                .frame(height: 3)
             }
-            .frame(height: 3)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
+            .background(
+                RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
+                    .fill(
+                        isSelected
+                            ? MedicTheme.surfaceBG
+                            : (active ? MedicTheme.surfaceBG.opacity(0.62) : Color.clear)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
+                    .strokeBorder(
+                        isRowFocused
+                            ? MedicTheme.cyan
+                            : (isSelected ? Color.white.opacity(0.18) : (active ? MedicTheme.hairline : Color.clear)),
+                        lineWidth: isRowFocused ? 2.0 : 1.0
+                    )
+            )
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
-                .fill(
-                    isSelected
-                        ? MedicTheme.surfaceBG
-                        : (active ? MedicTheme.surfaceBG.opacity(0.62) : Color.clear)
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
-                .strokeBorder(
-                    isSelected ? Color.white.opacity(0.18) : (active ? MedicTheme.hairline : Color.clear),
-                    lineWidth: 1
-                )
-        )
-        .contentShape(Rectangle())
+        .buttonStyle(.plain)
+        .focused($isRowFocused)
+        .focusEffectDisabled()
+        .onKeyPress(.return) {
+            guard isDrillable else { return .ignored }
+            onSelect()
+            onDrillIn()
+            return .handled
+        }
         .onHover { hovering in
             hover.isHovered = hovering
             onHoverChanged(hovering)
         }
-        .onTapGesture(count: 2) {
-            onSelect()
-            onDrillIn()
-        }
-        .onTapGesture(count: 1) {
-            onSelect()
+        .simultaneousGesture(
+            TapGesture(count: 2).onEnded {
+                guard isDrillable else { return }
+                onSelect()
+                onDrillIn()
+            }
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(
+            VisualizationLayoutEngine.accessibilityLabel(
+                for: node,
+                fractionOfParent: sharePercent / 100.0,
+                isInBasket: isInBasket
+            )
+        )
+        .accessibilityHint(VisualizationLayoutEngine.accessibilityHint(for: node))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .modifier(
+            StorageDrillInActionModifier(isDrillable: isDrillable) {
+                onSelect()
+                onDrillIn()
+            }
+        )
+    }
+}
+
+private struct StorageDrillInActionModifier: ViewModifier {
+    let isDrillable: Bool
+    let onDrillIn: () -> Void
+
+    func body(content: Content) -> some View {
+        if isDrillable {
+            content.accessibilityAction(named: "Drill Into Folder", onDrillIn)
+        } else {
+            content
         }
     }
 }

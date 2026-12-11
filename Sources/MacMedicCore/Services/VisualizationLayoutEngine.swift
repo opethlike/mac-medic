@@ -213,4 +213,149 @@ public enum VisualizationLayoutEngine {
 
         return arcs
     }
+
+    // MARK: - Keyboard Navigation & Accessibility Helpers
+
+    /// Returns true only when a storage node is a non-package directory with children
+    /// and is not a synthetic grouped "Smaller Items" tile.
+    public static func isDrillable(_ node: StorageNode) -> Bool {
+        node.isDirectory
+            && !node.isPackage
+            && !node.children.isEmpty
+            && !node.id.hasSuffix("__smaller_items__")
+    }
+
+    /// Computes the next or previous `StorageNode` in a treemap layout with safe wrap-around.
+    public static func nextTreemapNode(
+        in rects: [TreemapRect],
+        currentID: String?,
+        step: Int
+    ) -> StorageNode? {
+        guard !rects.isEmpty else { return nil }
+        guard let currentID,
+              let index = rects.firstIndex(where: { $0.node.id == currentID }) else {
+            return step >= 0 ? rects.first?.node : rects.last?.node
+        }
+        let count = rects.count
+        let nextIndex = ((index + step) % count + count) % count
+        return rects[nextIndex].node
+    }
+
+    /// Computes the next or previous sibling `StorageNode` at the same sunburst ring depth.
+    public static func nextSunburstSibling(
+        in arcs: [SunburstArc],
+        currentID: String?,
+        step: Int
+    ) -> StorageNode? {
+        guard !arcs.isEmpty else { return nil }
+        guard let currentID,
+              let currentArc = arcs.first(where: { $0.node.id == currentID }) else {
+            let depthOne = arcs
+                .filter { $0.depth == 1 }
+                .sorted { $0.startAngleRadians < $1.startAngleRadians }
+            let fallback = depthOne.isEmpty
+                ? arcs.sorted {
+                    $0.depth == $1.depth
+                        ? $0.startAngleRadians < $1.startAngleRadians
+                        : $0.depth < $1.depth
+                }
+                : depthOne
+            return step >= 0 ? fallback.first?.node : fallback.last?.node
+        }
+
+        let sameDepth = arcs
+            .filter { $0.depth == currentArc.depth }
+            .sorted { $0.startAngleRadians < $1.startAngleRadians }
+        guard !sameDepth.isEmpty else { return nil }
+        guard let index = sameDepth.firstIndex(where: { $0.id == currentArc.id }) else {
+            return step >= 0 ? sameDepth.first?.node : sameDepth.last?.node
+        }
+        let count = sameDepth.count
+        let nextIndex = ((index + step) % count + count) % count
+        return sameDepth[nextIndex].node
+    }
+
+    /// Moves between sunburst rings (`deltaDepth > 0` for outer child ring, `deltaDepth < 0` for inner parent ring).
+    public static func stepSunburstDepth(
+        in arcs: [SunburstArc],
+        currentID: String?,
+        deltaDepth: Int
+    ) -> StorageNode? {
+        guard !arcs.isEmpty else { return nil }
+        guard let currentID,
+              let currentArc = arcs.first(where: { $0.node.id == currentID }) else {
+            let depthOne = arcs
+                .filter { $0.depth == 1 }
+                .sorted { $0.startAngleRadians < $1.startAngleRadians }
+            return depthOne.first?.node ?? arcs.first?.node
+        }
+        guard deltaDepth != 0 else { return currentArc.node }
+
+        let targetDepth = currentArc.depth + deltaDepth
+        let candidates = arcs
+            .filter { $0.depth == targetDepth }
+            .sorted { $0.startAngleRadians < $1.startAngleRadians }
+        guard !candidates.isEmpty else { return currentArc.node }
+
+        let epsilon = 1e-6
+        if deltaDepth > 0 {
+            let childArcs = candidates.filter {
+                $0.startAngleRadians >= currentArc.startAngleRadians - epsilon
+                    && $0.endAngleRadians <= currentArc.endAngleRadians + epsilon
+            }
+            return childArcs.first?.node ?? currentArc.node
+        } else {
+            let midAngle = (currentArc.startAngleRadians + currentArc.endAngleRadians) / 2.0
+            if let parentArc = candidates.first(where: {
+                midAngle >= $0.startAngleRadians - epsilon
+                    && midAngle <= $0.endAngleRadians + epsilon
+            }) {
+                return parentArc.node
+            }
+            return candidates.min(by: { lhs, rhs in
+                let lhsMid = (lhs.startAngleRadians + lhs.endAngleRadians) / 2.0
+                let rhsMid = (rhs.startAngleRadians + rhs.endAngleRadians) / 2.0
+                return abs(lhsMid - midAngle) < abs(rhsMid - midAngle)
+            })?.node ?? currentArc.node
+        }
+    }
+
+    /// Shared VoiceOver accessibility label describing name, size, share percentage, item count, and basket status.
+    public static func accessibilityLabel(
+        for node: StorageNode,
+        fractionOfParent: Double,
+        isInBasket: Bool = false
+    ) -> String {
+        let sizeText = ByteFormatterHelper.formatBytes(node.sizeBytes)
+        let pct = max(0.0, min(100.0, fractionOfParent * 100.0))
+        let pctText: String
+        if pct >= 10.0 {
+            pctText = String(format: "%.0f%%", pct)
+        } else if pct >= 1.0 {
+            pctText = String(format: "%.1f%%", pct)
+        } else if pct > 0.0 {
+            pctText = "<1%"
+        } else {
+            pctText = "0%"
+        }
+
+        let itemWord = node.fileCount == 1 ? "item" : "items"
+        var parts = [
+            node.name,
+            sizeText,
+            pctText,
+            "\(node.fileCount) \(itemWord)"
+        ]
+        if isInBasket {
+            parts.append("in cleanup basket")
+        }
+        return parts.joined(separator: ", ")
+    }
+
+    /// Shared VoiceOver accessibility hint for storage nodes.
+    public static func accessibilityHint(for node: StorageNode) -> String {
+        isDrillable(node)
+            ? "Press Return or Space to open folder"
+            : "Inspect item details in sidebar"
+    }
 }
