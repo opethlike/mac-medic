@@ -9,15 +9,33 @@ public final class SystemVitalsService {
         var nice: UInt32
     }
 
+    private struct PurgeableCacheState {
+        var importantAvailable: Int64?
+        var fallbackTotalCapacity: UInt64?
+        var fallbackAvailableCapacity: UInt64?
+        var lastUpdated: ContinuousClock.Instant?
+        var isFetching: Bool = false
+        var generation: UInt64 = 0
+    }
+
     private let chipBrand: String
     private let totalCores: Int
     private let pCoreCount: Int
     private let eCoreCount: Int
     private let totalMemoryBytes: UInt64
     private let bootTimestamp: TimeInterval
+    private let storageDataPath: String
+    private let homeURL: URL
+    private let purgeableCacheTTL: Duration
+    private let volumeFetcher: @Sendable (URL) -> (importantAvailable: Int64?, totalCapacity: UInt64?, availableCapacity: UInt64?)
+    private let purgeableLock = NSLock()
+    private var purgeableCache = PurgeableCacheState()
     private var previousCoreTicks: [CoreTicks] = []
 
-    public init() {
+    public init(
+        purgeableCacheTTL: TimeInterval = 30.0,
+        purgeableSpaceFetcher: (@Sendable (URL) -> Int64?)? = nil
+    ) {
         self.chipBrand = Self.sysctlString("machdep.cpu.brand_string") ?? "Apple Silicon"
         let ncpu = Self.sysctlInt("hw.ncpu") ?? ProcessInfo.processInfo.processorCount
         self.totalCores = max(1, ncpu)
@@ -32,7 +50,37 @@ public final class SystemVitalsService {
         }
         self.totalMemoryBytes = Self.sysctlUInt64("hw.memsize") ?? ProcessInfo.processInfo.physicalMemory
         self.bootTimestamp = Self.readBootTime()
+        let homePath = NSHomeDirectory()
+        self.storageDataPath = FileManager.default.fileExists(atPath: "/System/Volumes/Data")
+            ? "/System/Volumes/Data"
+            : homePath
+        self.homeURL = URL(fileURLWithPath: homePath)
+        self.purgeableCacheTTL = .seconds(max(0, purgeableCacheTTL))
+        if let customFetcher = purgeableSpaceFetcher {
+            self.volumeFetcher = { url in
+                (customFetcher(url), nil, nil)
+            }
+        } else {
+            self.volumeFetcher = { url in
+                let vals = try? url.resourceValues(forKeys: [
+                    .volumeTotalCapacityKey,
+                    .volumeAvailableCapacityKey,
+                    .volumeAvailableCapacityForImportantUsageKey
+                ])
+                let totalCap = vals?.volumeTotalCapacity.flatMap { $0 > 0 ? UInt64($0) : nil }
+                let availCap = vals?.volumeAvailableCapacity.flatMap { $0 > 0 ? UInt64($0) : nil }
+                return (vals?.volumeAvailableCapacityForImportantUsage, totalCap, availCap)
+            }
+        }
         _ = readCPULoad() // Prime delta baseline
+    }
+
+    public func invalidatePurgeableCache() {
+        purgeableLock.lock()
+        purgeableCache.generation &+= 1
+        purgeableCache.lastUpdated = nil
+        purgeableCache.isFetching = false
+        purgeableLock.unlock()
     }
 
     public func sample() -> SystemVitalsSnapshot {
@@ -227,37 +275,92 @@ public final class SystemVitalsService {
     }
 
     private func readStorageMetrics() -> StorageVolumeMetrics {
-        let dataPath = FileManager.default.fileExists(atPath: "/System/Volumes/Data")
-            ? "/System/Volumes/Data"
-            : NSHomeDirectory()
-
         var st = statfs()
         var total: UInt64 = 0
         var strictFree: UInt64 = 0
-        if statfs(dataPath, &st) == 0 {
+        if statfs(storageDataPath, &st) == 0 {
             let blockSize = UInt64(st.f_bsize)
             total = UInt64(st.f_blocks) * blockSize
             strictFree = UInt64(st.f_bavail) * blockSize
         }
 
-        let homeURL = URL(fileURLWithPath: NSHomeDirectory())
-        let vals = try? homeURL.resourceValues(forKeys: [
-            .volumeTotalCapacityKey,
-            .volumeAvailableCapacityKey,
-            .volumeAvailableCapacityForImportantUsageKey
-        ])
+        let now = ContinuousClock.now
+        let cachedImportant: Int64?
+        let cachedTotal: UInt64?
+        let cachedAvail: UInt64?
+        let shouldFetch: Bool
+        let fetchGeneration: UInt64
 
-        if total == 0, let cap = vals?.volumeTotalCapacity, cap > 0 {
-            total = UInt64(cap)
+        purgeableLock.lock()
+        cachedImportant = purgeableCache.importantAvailable
+        cachedTotal = purgeableCache.fallbackTotalCapacity
+        cachedAvail = purgeableCache.fallbackAvailableCapacity
+        let isStale = purgeableCache.lastUpdated.map { $0.duration(to: now) >= purgeableCacheTTL } ?? true
+        if isStale && !purgeableCache.isFetching {
+            purgeableCache.isFetching = true
+            shouldFetch = true
+            fetchGeneration = purgeableCache.generation
+        } else {
+            shouldFetch = false
+            fetchGeneration = purgeableCache.generation
         }
-        if strictFree == 0, let avail = vals?.volumeAvailableCapacity, avail > 0 {
-            strictFree = UInt64(avail)
+        purgeableLock.unlock()
+
+        if shouldFetch {
+            let url = homeURL
+            let fetcher = volumeFetcher
+            Task.detached(priority: .utility) { [weak self] in
+                let result = fetcher(url)
+                guard let self else { return }
+                let completedAt = ContinuousClock.now
+                self.purgeableLock.lock()
+                if self.purgeableCache.generation == fetchGeneration {
+                    self.purgeableCache.importantAvailable = result.importantAvailable
+                    if let totalCap = result.totalCapacity {
+                        self.purgeableCache.fallbackTotalCapacity = totalCap
+                    }
+                    if let availCap = result.availableCapacity {
+                        self.purgeableCache.fallbackAvailableCapacity = availCap
+                    }
+                    self.purgeableCache.lastUpdated = completedAt
+                    self.purgeableCache.isFetching = false
+                }
+                self.purgeableLock.unlock()
+            }
+        }
+
+        if total == 0 {
+            if let cachedTotal, cachedTotal > 0 {
+                total = cachedTotal
+                if strictFree == 0, let cachedAvail, cachedAvail > 0 {
+                    strictFree = cachedAvail
+                }
+            } else {
+                let vals = try? homeURL.resourceValues(forKeys: [
+                    .volumeTotalCapacityKey,
+                    .volumeAvailableCapacityKey
+                ])
+                if let cap = vals?.volumeTotalCapacity, cap > 0 {
+                    total = UInt64(cap)
+                }
+                if strictFree == 0, let avail = vals?.volumeAvailableCapacity, avail > 0 {
+                    strictFree = UInt64(avail)
+                }
+                if total > 0 {
+                    purgeableLock.lock()
+                    purgeableCache.fallbackTotalCapacity = total
+                    if strictFree > 0 {
+                        purgeableCache.fallbackAvailableCapacity = strictFree
+                    }
+                    purgeableLock.unlock()
+                }
+            }
         }
 
         return Self.computeStorageMetrics(
             total: total,
             strictFree: strictFree,
-            importantAvailable: vals?.volumeAvailableCapacityForImportantUsage
+            importantAvailable: cachedImportant
         )
     }
 

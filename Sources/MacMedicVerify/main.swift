@@ -453,8 +453,92 @@ runSuite("10. QA E2E storage scanner, symlink loop safety, guardrails & shortcut
     }
 }
 
+// 11. Decoupled Purgeable Cache TTL, Invalidation & Non-Blocking Sampling
+runSuite("11. Decoupled purgeable cache TTL, invalidation & non-blocking sampling") {
+    final class FetchCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _count = 0
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return _count
+        }
+        func increment() -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            _count += 1
+            return _count
+        }
+    }
+
+    let counter = FetchCounter()
+    let firstFetchDone = DispatchSemaphore(value: 0)
+    let secondFetchDone = DispatchSemaphore(value: 0)
+    let simulatedDelaySec = 0.05 // 50ms simulated CacheDelete XPC latency
+
+    let svc = SystemVitalsService(
+        purgeableCacheTTL: 30.0,
+        purgeableSpaceFetcher: { _ in
+            let n = counter.increment()
+            Thread.sleep(forTimeInterval: simulatedDelaySec)
+            defer {
+                if n == 1 {
+                    firstFetchDone.signal()
+                } else if n == 2 {
+                    secondFetchDone.signal()
+                }
+            }
+            return Int64(1_000_000_000_000)
+        }
+    )
+
+    // 10 consecutive sample() calls within TTL must be non-blocking and coalesce to at most 1 fetch
+    let start = ContinuousClock.now
+    var samples: [SystemVitalsSnapshot] = []
+    samples.reserveCapacity(10)
+    for _ in 0..<10 {
+        samples.append(svc.sample())
+    }
+    let elapsed = start.duration(to: ContinuousClock.now)
+    let elapsedMs = Double(elapsed.components.seconds) * 1000.0
+        + Double(elapsed.components.attoseconds) / 1e15
+
+    expect(samples.count == 10, "Expected 10 samples")
+    expect(samples.allSatisfy { $0.storage.totalBytes > 0 }, "All samples must report non-zero total storage from statfs")
+    expect(elapsedMs < 250.0, "10x sample() blocked on slow purgeable fetcher: \(elapsedMs) ms")
+
+    let waitedFirst = firstFetchDone.wait(timeout: .now() + 5.0)
+    expect(waitedFirst == .success, "Background purgeable fetch did not complete in time")
+    expect(counter.count == 1, "Expected exactly 1 coalesced purgeable fetch within TTL, got \(counter.count)")
+
+    // Additional sample() calls within TTL must NOT trigger another fetch
+    _ = svc.sample()
+    _ = svc.sample()
+    Thread.sleep(forTimeInterval: 0.05)
+    expect(counter.count == 1, "Repeated sample() calls within TTL must not re-trigger fetch, got \(counter.count)")
+
+    // Invalidation must trigger a fresh background fetch on the next sample()
+    svc.invalidatePurgeableCache()
+    _ = svc.sample()
+    let waitedSecond = secondFetchDone.wait(timeout: .now() + 5.0)
+    expect(waitedSecond == .success, "Invalidated purgeable fetch did not complete in time")
+    expect(counter.count == 2, "Expected 2 fetches after invalidatePurgeableCache(), got \(counter.count)")
+
+    // Measure wall time for 10 consecutive live sample() calls with default fetcher
+    let liveSvc = SystemVitalsService()
+    let liveStart = ContinuousClock.now
+    for _ in 0..<10 {
+        _ = liveSvc.sample()
+    }
+    let liveElapsed = liveStart.duration(to: ContinuousClock.now)
+    let liveElapsedMs = Double(liveElapsed.components.seconds) * 1000.0
+        + Double(liveElapsed.components.attoseconds) / 1e15
+
+    print(String(format: "  10x sample() wall time: %.2f ms (with 50ms simulated IPC), %.2f ms (live host)", elapsedMs, liveElapsedMs))
+}
+
 if failures.isEmpty {
-    print("\nALL 10 VERIFICATION SUITES PASSED.")
+    print("\nALL 11 VERIFICATION SUITES PASSED.")
     exit(0)
 } else {
     fputs("\nVERIFICATION FAILED WITH \(failures.count) FAILURE(S).\n", stderr)
