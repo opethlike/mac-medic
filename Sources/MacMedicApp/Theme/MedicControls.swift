@@ -8,12 +8,195 @@ enum MedicButtonTone {
     case destructive
 }
 
-private struct MedicTactilePressStyle: ButtonStyle {
+struct MedicFocusableButtonStyle: ButtonStyle {
+    var cornerRadius: CGFloat = MedicTheme.radiusMD
+    var isCapsule: Bool = false
+    var tactilePress: Bool = false
+    var isExternallyFocused: Bool = false
+
     func makeBody(configuration: Configuration) -> some View {
+        MedicFocusableButtonBody(
+            configuration: configuration,
+            cornerRadius: cornerRadius,
+            isCapsule: isCapsule,
+            tactilePress: tactilePress,
+            isExternallyFocused: isExternallyFocused
+        )
+    }
+}
+
+private struct MedicFocusableButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let cornerRadius: CGFloat
+    let isCapsule: Bool
+    let tactilePress: Bool
+    let isExternallyFocused: Bool
+
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        let showsFocusRing = isFocused || isExternallyFocused
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.982 : 1.0)
-            .brightness(configuration.isPressed ? -0.04 : 0)
+            .scaleEffect(tactilePress && configuration.isPressed ? 0.982 : 1.0)
+            .brightness(tactilePress && configuration.isPressed ? -0.04 : 0)
             .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+            .focusEffectDisabled()
+            .focused($isFocused)
+            .medicFocusRing(cornerRadius: cornerRadius, isFocused: showsFocusRing, isCapsule: isCapsule)
+    }
+}
+
+private struct MedicTactilePressStyle: ButtonStyle {
+    var cornerRadius: CGFloat = MedicTheme.radiusMD
+
+    func makeBody(configuration: Configuration) -> some View {
+        MedicFocusableButtonBody(
+            configuration: configuration,
+            cornerRadius: cornerRadius,
+            isCapsule: false,
+            tactilePress: true,
+            isExternallyFocused: false
+        )
+    }
+}
+
+private struct MedicFocusRingOverlayModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let isFocused: Bool
+    let isCapsule: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    func body(content: Content) -> some View {
+        let ringColor = MedicTheme.focusRingColor(for: colorScheme, contrast: colorSchemeContrast)
+        let lineWidth = MedicTheme.focusRingLineWidth(for: colorSchemeContrast)
+
+        content.overlay {
+            if isFocused {
+                if isCapsule {
+                    Capsule(style: .continuous)
+                        .strokeBorder(ringColor, lineWidth: lineWidth)
+                        .shadow(color: ringColor.opacity(0.35), radius: 2)
+                        .allowsHitTesting(false)
+                } else {
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .strokeBorder(ringColor, lineWidth: lineWidth)
+                        .shadow(color: ringColor.opacity(0.35), radius: 2)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+    }
+}
+
+private struct MedicSelfFocusRingModifier: ViewModifier {
+    let cornerRadius: CGFloat
+    let isCapsule: Bool
+
+    @FocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focusEffectDisabled()
+            .focused($isFocused)
+            .medicFocusRing(cornerRadius: cornerRadius, isFocused: isFocused, isCapsule: isCapsule)
+    }
+}
+
+private struct MedicSelectableModifier: ViewModifier {
+    let isSelected: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .accessibilityRemoveTraits(isSelected ? [] : .isSelected)
+    }
+}
+
+private struct MedicDisclosureModifier: ViewModifier {
+    let isExpanded: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+    }
+}
+
+extension View {
+    func medicFocusRing(cornerRadius: CGFloat = MedicTheme.radiusMD, isCapsule: Bool = false) -> some View {
+        modifier(MedicSelfFocusRingModifier(cornerRadius: cornerRadius, isCapsule: isCapsule))
+    }
+
+    func medicFocusRing(cornerRadius: CGFloat = MedicTheme.radiusMD, isFocused: Bool, isCapsule: Bool = false) -> some View {
+        modifier(MedicFocusRingOverlayModifier(cornerRadius: cornerRadius, isFocused: isFocused, isCapsule: isCapsule))
+    }
+
+    func medicSelectable(isSelected: Bool) -> some View {
+        modifier(MedicSelectableModifier(isSelected: isSelected))
+    }
+
+    func medicDisclosure(isExpanded: Bool) -> some View {
+        modifier(MedicDisclosureModifier(isExpanded: isExpanded))
+    }
+}
+
+struct MedicSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+    var fillOpacity: Double = 1.0
+
+    @FocusState private var isFieldFocused: Bool
+
+    init(
+        _ placeholder: String,
+        text: Binding<String>,
+        fillOpacity: Double = 1.0
+    ) {
+        self.placeholder = placeholder
+        self._text = text
+        self.fillOpacity = fillOpacity
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(MedicTheme.textSecondary)
+                .accessibilityHidden(true)
+
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .focusEffectDisabled()
+                .focused($isFieldFocused)
+                .font(.system(size: 12.5))
+                .foregroundStyle(MedicTheme.textPrimary)
+
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(MedicTheme.textSecondary)
+                        .padding(2)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(MedicFocusableButtonStyle(isCapsule: true))
+                .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
+                .fill(MedicTheme.surfaceBG.opacity(fillOpacity))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
+                .strokeBorder(MedicTheme.hairline, lineWidth: 1)
+        )
+        .medicFocusRing(cornerRadius: MedicTheme.radiusMD, isFocused: isFieldFocused)
     }
 }
 
@@ -82,7 +265,7 @@ struct MedicActionButton: View {
             .shadow(color: dropShadowColor, radius: isCompact ? 5 : 10, y: isCompact ? 2 : 4)
             .contentShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
         }
-        .buttonStyle(MedicTactilePressStyle())
+        .buttonStyle(MedicTactilePressStyle(cornerRadius: radius))
         .disabled(isDisabled)
         .opacity(isDisabled ? 0.44 : 1.0)
         .onHover { hovering in
@@ -258,7 +441,9 @@ struct MedicCheckButton: View {
             .frame(width: 18, height: 18)
             .contentShape(Rectangle())
         }
-        .buttonStyle(MedicTactilePressStyle())
+        .buttonStyle(MedicTactilePressStyle(cornerRadius: 5.5))
+        .medicSelectable(isSelected: isChecked)
+        .accessibilityValue(isChecked ? "Checked" : "Unchecked")
         .onHover { hover.isHovered = $0 }
     }
 }

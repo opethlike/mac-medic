@@ -78,6 +78,42 @@ enum MedicTheme {
     static let coral = Color(red: 0.902, green: 0.275, blue: 0.325)       // Vital Coral
     static let slateAccent = Color(red: 0.460, green: 0.530, blue: 0.630) // Anodized Titanium
 
+    // High-contrast keyboard focus ring token (light, dark, and Increased Contrast >= 5.5:1)
+    static let focusRing = Color(nsColor: NSColor(name: nil) { appearance in
+        switch appearance.bestMatch(from: [
+            .accessibilityHighContrastDarkAqua,
+            .accessibilityHighContrastAqua,
+            .darkAqua,
+            .aqua
+        ]) {
+        case .accessibilityHighContrastDarkAqua:
+            return NSColor(red: 0.600, green: 0.880, blue: 1.0, alpha: 1.0)
+        case .accessibilityHighContrastAqua:
+            return NSColor(red: 0.015, green: 0.235, blue: 0.560, alpha: 1.0)
+        case .darkAqua:
+            return NSColor(red: 0.360, green: 0.760, blue: 1.0, alpha: 1.0)
+        default:
+            return NSColor(red: 0.040, green: 0.365, blue: 0.745, alpha: 1.0)
+        }
+    })
+
+    static func focusRingColor(for colorScheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        switch (colorScheme, contrast) {
+        case (.dark, .increased):
+            return Color(red: 0.600, green: 0.880, blue: 1.0)
+        case (.dark, _):
+            return Color(red: 0.360, green: 0.760, blue: 1.0)
+        case (_, .increased):
+            return Color(red: 0.015, green: 0.235, blue: 0.560)
+        default:
+            return Color(red: 0.040, green: 0.365, blue: 0.745)
+        }
+    }
+
+    static func focusRingLineWidth(for contrast: ColorSchemeContrast) -> CGFloat {
+        contrast == .increased ? 2.5 : 2.0
+    }
+
     // 3 Concentric Corner Radius Tokens
     static let radiusLG: CGFloat = 16
     static let radiusMD: CGFloat = 10

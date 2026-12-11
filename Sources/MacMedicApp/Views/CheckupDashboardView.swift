@@ -534,7 +534,7 @@ private struct InteractiveHealthCard<Content: View>: View {
             .scaleEffect(isHovered ? 1.008 : 1.0)
             .animation(.easeOut(duration: 0.16), value: isHovered)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(MedicFocusableButtonStyle(cornerRadius: MedicTheme.radiusLG))
         .onHover { hover.isHovered = $0 }
     }
 }
