@@ -83,6 +83,76 @@ runSuite("2. Radial Sunburst arc layout & bounds") {
     expect(VisualizationLayoutEngine.sunburstArcs(root: emptyRoot).isEmpty, "Empty root must yield no arcs")
 }
 
+// 2b. Storage X-Ray Keyboard Navigation & Accessibility Helpers
+runSuite("2b. Storage X-Ray keyboard navigation & accessibility helpers") {
+    let base = URL(fileURLWithPath: "/tmp/a11y")
+    let a1 = StorageNode(url: base.appendingPathComponent("A/a1"), name: "a1", sizeBytes: 400_000_000, isDirectory: false, fileCount: 1)
+    let a2 = StorageNode(url: base.appendingPathComponent("A/a2"), name: "a2", sizeBytes: 200_000_000, isDirectory: false, fileCount: 3)
+    let dirA = StorageNode(url: base.appendingPathComponent("A"), name: "A", sizeBytes: 600_000_000, isDirectory: true, fileCount: 4, children: [a1, a2])
+    let dirB = StorageNode(url: base.appendingPathComponent("B"), name: "B", sizeBytes: 300_000_000, isDirectory: true, fileCount: 2, children: [])
+    let pkgInner = StorageNode(url: base.appendingPathComponent("Sample.app/Contents"), name: "Contents", sizeBytes: 50_000_000, isDirectory: true, fileCount: 1)
+    let appPkg = StorageNode(url: base.appendingPathComponent("Sample.app"), name: "Sample.app", sizeBytes: 100_000_000, isDirectory: true, isPackage: true, fileCount: 1, children: [pkgInner])
+    let root = StorageNode(url: base, name: "Root", sizeBytes: 1_000_000_000, isDirectory: true, fileCount: 7, children: [dirA, dirB, appPkg])
+
+    // Treemap index traversal & wrap-around
+    let rects = VisualizationLayoutEngine.squarifiedTreemap(
+        nodes: [dirA, dirB, appPkg],
+        in: CGRect(x: 0, y: 0, width: 600, height: 400)
+    )
+    expect(rects.count == 3, "Expected 3 treemap rects, got \(rects.count)")
+    expect(VisualizationLayoutEngine.nextTreemapNode(in: rects, currentID: nil, step: 1)?.id == dirA.id, "Nil selection + forward should pick first treemap rect")
+    expect(VisualizationLayoutEngine.nextTreemapNode(in: rects, currentID: nil, step: -1)?.id == appPkg.id, "Nil selection + backward should pick last treemap rect")
+    expect(VisualizationLayoutEngine.nextTreemapNode(in: rects, currentID: dirA.id, step: 1)?.id == dirB.id, "Forward from dirA should pick dirB")
+    expect(VisualizationLayoutEngine.nextTreemapNode(in: rects, currentID: appPkg.id, step: 1)?.id == dirA.id, "Forward from last rect must wrap to first")
+    expect(VisualizationLayoutEngine.nextTreemapNode(in: rects, currentID: dirA.id, step: -1)?.id == appPkg.id, "Backward from first rect must wrap to last")
+
+    // Sunburst sibling & ring-depth traversal
+    let arcs = VisualizationLayoutEngine.sunburstArcs(root: root, maxDepth: 3)
+    expect(VisualizationLayoutEngine.nextSunburstSibling(in: arcs, currentID: nil, step: 1)?.id == dirA.id, "Nil selection + forward should pick first depth-1 arc")
+    expect(VisualizationLayoutEngine.nextSunburstSibling(in: arcs, currentID: dirA.id, step: 1)?.id == dirB.id, "Right from dirA should select dirB")
+    expect(VisualizationLayoutEngine.nextSunburstSibling(in: arcs, currentID: appPkg.id, step: 1)?.id == dirA.id, "Right from last depth-1 arc must wrap to dirA")
+    expect(VisualizationLayoutEngine.nextSunburstSibling(in: arcs, currentID: dirA.id, step: -1)?.id == appPkg.id, "Left from dirA must wrap to appPkg")
+
+    // Ring-depth stepping (outer child ring and inner parent ring)
+    expect(VisualizationLayoutEngine.stepSunburstDepth(in: arcs, currentID: dirA.id, deltaDepth: 1)?.id == a1.id, "Stepping outward from dirA should select its first child a1")
+    expect(VisualizationLayoutEngine.nextSunburstSibling(in: arcs, currentID: a1.id, step: 1)?.id == a2.id, "Right from a1 at depth 2 should select a2")
+    expect(VisualizationLayoutEngine.stepSunburstDepth(in: arcs, currentID: a2.id, deltaDepth: -1)?.id == dirA.id, "Stepping inward from a2 should return to parent dirA")
+    expect(VisualizationLayoutEngine.stepSunburstDepth(in: arcs, currentID: dirB.id, deltaDepth: 1)?.id == dirB.id, "Stepping outward from leaf folder dirB must stay on dirB")
+    expect(VisualizationLayoutEngine.stepSunburstDepth(in: arcs, currentID: dirA.id, deltaDepth: -1)?.id == dirA.id, "Stepping inward from depth-1 dirA must stay on dirA")
+
+    // Drillability guards (folders vs files, packages, empty folders, synthetic Smaller Items)
+    let syntheticSmaller = StorageNode(
+        id: "\(base.path)/__smaller_items__",
+        url: base,
+        name: "Smaller Items (4)",
+        sizeBytes: 12_000,
+        isDirectory: true,
+        isPackage: false,
+        fileCount: 4,
+        children: [a1]
+    )
+    expect(VisualizationLayoutEngine.isDrillable(dirA), "Non-empty folder dirA must be drillable")
+    expect(!VisualizationLayoutEngine.isDrillable(a1), "Regular file must not be drillable")
+    expect(!VisualizationLayoutEngine.isDrillable(dirB), "Empty folder must not be drillable")
+    expect(!VisualizationLayoutEngine.isDrillable(appPkg), "App package must not be drillable")
+    expect(!VisualizationLayoutEngine.isDrillable(syntheticSmaller), "Synthetic Smaller Items tile must never be drillable")
+
+    // Empty-list safety
+    expect(VisualizationLayoutEngine.nextTreemapNode(in: [], currentID: dirA.id, step: 1) == nil, "Empty treemap rects must safely return nil")
+    expect(VisualizationLayoutEngine.nextSunburstSibling(in: [], currentID: dirA.id, step: 1) == nil, "Empty sunburst arcs sibling step must safely return nil")
+    expect(VisualizationLayoutEngine.stepSunburstDepth(in: [], currentID: dirA.id, deltaDepth: 1) == nil, "Empty sunburst arcs depth step must safely return nil")
+
+    // Accessibility label formatting (name, size, share %, item count, basket status)
+    let labelA = VisualizationLayoutEngine.accessibilityLabel(for: dirA, fractionOfParent: 0.60, isInBasket: false)
+    expect(labelA == "A, 600 MB, 60%, 4 items", "Unexpected accessibility label for dirA: \(labelA)")
+
+    let labelTinyBasketed = VisualizationLayoutEngine.accessibilityLabel(for: a1, fractionOfParent: 0.004, isInBasket: true)
+    expect(labelTinyBasketed == "a1, 400 MB, <1%, 1 item, in cleanup basket", "Unexpected accessibility label for basketed tiny item: \(labelTinyBasketed)")
+
+    let labelMidShare = VisualizationLayoutEngine.accessibilityLabel(for: a2, fractionOfParent: 0.052, isInBasket: false)
+    expect(labelMidShare == "a2, 200 MB, 5.2%, 3 items", "Unexpected accessibility label for mid-share item: \(labelMidShare)")
+}
+
 // 3. APFS Storage & Purgeable Space Clamping
 runSuite("3. APFS storage & purgeable clamping") {
     // Sandbox case: importantAvailable == 0 must NEVER produce negative purgeable or inflated used
@@ -454,7 +524,7 @@ runSuite("10. QA E2E storage scanner, symlink loop safety, guardrails & shortcut
 }
 
 if failures.isEmpty {
-    print("\nALL 10 VERIFICATION SUITES PASSED.")
+    print("\nALL 11 VERIFICATION SUITES PASSED.")
     exit(0)
 } else {
     fputs("\nVERIFICATION FAILED WITH \(failures.count) FAILURE(S).\n", stderr)
