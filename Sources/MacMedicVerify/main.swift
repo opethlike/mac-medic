@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import Darwin
 import MacMedicCore
 
 var failures: [String] = []
@@ -265,6 +266,76 @@ runSuite("8. Live Darwin telemetry smoke test (macOS host)") {
     let netSnap = netSvc.sample(includePorts: true)
     expect(netSnap.downloadBytesPerSec >= 0 && netSnap.uploadBytesPerSec >= 0, "Invalid network rates")
     print("  Live macOS readout: \(snap.chipBrand) (\(snap.pCoreCount)P+\(snap.eCoreCount)E, \(snap.totalCores) cores), RAM \(ByteFormatterHelper.formatMemory(snap.memory.totalBytes)), Swap \(ByteFormatterHelper.formatMemory(snap.memory.swapUsedBytes)), SSD Free \(ByteFormatterHelper.formatBytes(snap.storage.strictFreeBytes)) / \(ByteFormatterHelper.formatBytes(snap.storage.totalBytes)), Processes \(procs.count), Ports \(netSnap.listeningPorts.count)")
+
+    // Verify scanListeningTCPPorts() vs scanListeningTCPPorts(processes:) equivalence with a temporary TCP listener
+    let listenFD = Darwin.socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+    expect(listenFD >= 0, "Failed to create temporary TCP socket (errno=\(errno))")
+    if listenFD >= 0 {
+        defer { Darwin.close(listenFD) }
+
+        var reuse: Int32 = 1
+        _ = setsockopt(listenFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = in_port_t(0)
+        addr.sin_addr = in_addr(s_addr: in_addr_t(INADDR_LOOPBACK).bigEndian)
+
+        let bindResult = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(listenFD, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        expect(bindResult == 0, "Failed to bind temporary TCP socket (errno=\(errno))")
+
+        let listenResult = Darwin.listen(listenFD, 4)
+        expect(listenResult == 0, "Failed to listen on temporary TCP socket (errno=\(errno))")
+
+        var boundAddr = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameResult = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.getsockname(listenFD, sockPtr, &boundLen)
+            }
+        }
+        expect(nameResult == 0, "Failed to inspect bound ephemeral port (errno=\(errno))")
+
+        let testPort = Int(UInt16(bigEndian: boundAddr.sin_port))
+        expect(testPort > 0, "Expected non-zero ephemeral TCP port, got \(testPort)")
+
+        let selfPID = getpid()
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let portsWithoutProcs = netSvc.scanListeningTCPPorts()
+        let scanWithoutProcsMs = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
+
+        let t1 = CFAbsoluteTimeGetCurrent()
+        let portsWithProcs = netSvc.scanListeningTCPPorts(processes: procs)
+        let scanWithProcsMs = (CFAbsoluteTimeGetCurrent() - t1) * 1000.0
+
+        let matchWithoutProcs = portsWithoutProcs.first { $0.pid == selfPID && $0.port == testPort }
+        let matchWithProcs = portsWithProcs.first { $0.pid == selfPID && $0.port == testPort }
+
+        expect(matchWithoutProcs != nil, "scanListeningTCPPorts() missed temporary TCP socket on port \(testPort) (pid \(selfPID))")
+        expect(matchWithProcs != nil, "scanListeningTCPPorts(processes:) missed temporary TCP socket on port \(testPort) (pid \(selfPID))")
+        if let a = matchWithoutProcs, let b = matchWithProcs {
+            expect(a == b, "ListeningPortItem mismatch between scanListeningTCPPorts() and scanListeningTCPPorts(processes:): \(a) vs \(b)")
+            expect(a.bindAddress == "127.0.0.1", "Expected loopback bindAddress 127.0.0.1, got \(a.bindAddress)")
+            expect(!a.isExposedExternally, "Loopback listener should not be marked exposed externally")
+        }
+
+        let currentUID = geteuid()
+        let scopedPIDCount = (currentUID == 0) ? procs.count : procs.filter { $0.uid == currentUID }.count
+        print(String(
+            format: "  Port scan benchmark: totalPIDs=%d, scopedPIDs=%d, scanListeningTCPPorts()=%.2f ms (%d ports), scanListeningTCPPorts(processes:)=%.2f ms (%d ports)",
+            procs.count,
+            scopedPIDCount,
+            scanWithoutProcsMs,
+            portsWithoutProcs.count,
+            scanWithProcsMs,
+            portsWithProcs.count
+        ))
+    }
 }
 
 // 9. Complete App Uninstaller Guardrails & AssociatedAppFile Models

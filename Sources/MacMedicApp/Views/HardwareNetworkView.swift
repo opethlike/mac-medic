@@ -22,6 +22,9 @@ struct HardwareNetworkView: View {
             }
             .padding(22)
         }
+        .onAppear {
+            store.refreshPortsForHardwareNetworkEntry()
+        }
     }
 
     // MARK: - Section 1A: Tactile MacBook Air Battery Studio Card

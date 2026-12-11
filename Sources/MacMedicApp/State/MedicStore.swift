@@ -147,7 +147,8 @@ final class MedicStore: ObservableObject {
 
     private var telemetryTask: Task<Void, Never>?
     private var storageTask: Task<Void, Never>?
-    private var tickCounter: Int = 0
+    private var hardwareNetworkPortTick: Int = 0
+    private var needsImmediatePortRefresh: Bool = false
     private var isPollingTelemetry: Bool = false
 
     init(autoStart: Bool = true) {
@@ -230,14 +231,31 @@ final class MedicStore: ObservableObject {
         }
     }
 
+    func refreshPortsForHardwareNetworkEntry() {
+        guard telemetryTask != nil else { return }
+        hardwareNetworkPortTick = 0
+        needsImmediatePortRefresh = true
+        if !isPollingTelemetry {
+            pollLiveTelemetry()
+        }
+    }
+
     func pollLiveTelemetryAsync() async {
         guard !isPollingTelemetry else { return }
         isPollingTelemetry = true
         defer { isPollingTelemetry = false }
 
-        tickCounter += 1
         let runningMap = buildRunningAppsMap()
-        let includePorts = (tickCounter == 1 || tickCounter % 3 == 0 || selectedSection == .hardwareNetwork)
+        let includePorts: Bool
+        if selectedSection == .hardwareNetwork {
+            includePorts = needsImmediatePortRefresh || (hardwareNetworkPortTick % 3 == 0)
+            needsImmediatePortRefresh = false
+            hardwareNetworkPortTick += 1
+        } else {
+            includePorts = false
+            hardwareNetworkPortTick = 0
+            needsImmediatePortRefresh = false
+        }
         let previousPorts = self.network.listeningPorts
 
         let vSvc = vitalsService
@@ -249,7 +267,7 @@ final class MedicStore: ObservableObject {
             let vitals = vSvc.sample()
             let battery = bSvc.sample()
             let procs = pSvc.sampleProcesses(runningApps: runningMap)
-            var net = nSvc.sample(includePorts: includePorts)
+            var net = nSvc.sample(includePorts: includePorts, processes: procs)
             if !includePorts {
                 net.listeningPorts = previousPorts
             }
@@ -273,6 +291,10 @@ final class MedicStore: ObservableObject {
         appendHistory(&netUpHistory, value: sampled.3.uploadBytesPerSec)
 
         recomputeCheckupReport()
+
+        if needsImmediatePortRefresh && selectedSection == .hardwareNetwork {
+            pollLiveTelemetry()
+        }
     }
 
     func runFullCheckup() async {
