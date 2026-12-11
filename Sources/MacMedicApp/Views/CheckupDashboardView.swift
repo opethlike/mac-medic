@@ -2,7 +2,12 @@ import SwiftUI
 import MacMedicCore
 
 struct CheckupDashboardView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    let telemetry: TelemetryStore
+    let navigation: NavigationUIStore
+    let applications: ApplicationsStore
+    let cleanup: CleanupStore
+    let startup: StartupStore
 
     var body: some View {
         ScrollView {
@@ -23,9 +28,9 @@ struct CheckupDashboardView: View {
     // MARK: - Asymmetric Hero Card
 
     private var heroCheckupCard: some View {
-        let report = store.checkupReport
-        let reclaimableBytes = store.totalSelectedCleanupBytes
-        let brokenUserAgents = store.launchAgents.filter { $0.isBrokenTarget && $0.scope == .userAgent }.count
+        let report = telemetry.checkupReport
+        let reclaimableBytes = cleanup.totalSelectedCleanupBytes
+        let brokenUserAgents = startup.launchAgents.filter { $0.isBrokenTarget && $0.scope == .userAgent }.count
         let canQuickFix = reclaimableBytes > 0 || brokenUserAgents > 0
 
         return HStack(alignment: .center, spacing: 26) {
@@ -61,10 +66,10 @@ struct CheckupDashboardView: View {
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        hardwareBadge(icon: "cpu", label: "\(store.vitals.chipBrand) · \(store.vitals.pCoreCount)P+\(store.vitals.eCoreCount)E")
-                        hardwareBadge(icon: "memorychip", label: ByteFormatterHelper.formatMemory(store.vitals.memory.totalBytes))
-                        hardwareBadge(icon: "thermometer.medium", label: store.vitals.thermalState.shortLabel)
-                        hardwareBadge(icon: "clock", label: "Up \(ByteFormatterHelper.formatUptime(store.vitals.uptimeSeconds))")
+                        hardwareBadge(icon: "cpu", label: "\(telemetry.vitals.chipBrand) · \(telemetry.vitals.pCoreCount)P+\(telemetry.vitals.eCoreCount)E")
+                        hardwareBadge(icon: "memorychip", label: ByteFormatterHelper.formatMemory(telemetry.vitals.memory.totalBytes))
+                        hardwareBadge(icon: "thermometer.medium", label: telemetry.vitals.thermalState.shortLabel)
+                        hardwareBadge(icon: "clock", label: "Up \(ByteFormatterHelper.formatUptime(telemetry.vitals.uptimeSeconds))")
                     }
                 }
                 .padding(.top, 4)
@@ -107,7 +112,7 @@ struct CheckupDashboardView: View {
                         icon: "square.grid.2x2.fill",
                         tone: .primary
                     ) {
-                        store.selectedSection = .storage
+                        navigation.selectedSection = .storage
                     }
                     Text("No urgent clutter detected")
                         .font(.system(size: 11.5, weight: .medium))
@@ -158,10 +163,10 @@ struct CheckupDashboardView: View {
     }
 
     private var storageHealthCard: some View {
-        let s = store.vitals.storage
+        let s = telemetry.vitals.storage
         let pct = s.strictUsedFraction * 100.0
         let barColor = pct >= 92 ? MedicTheme.coral : (pct >= 85 ? MedicTheme.amber : MedicTheme.emerald)
-        let quickCleanTotal = store.cleanupGroups.filter(\.isActionableTrash).reduce(UInt64(0)) { $0 &+ $1.totalBytes }
+        let quickCleanTotal = cleanup.cleanupGroups.filter(\.isActionableTrash).reduce(UInt64(0)) { $0 &+ $1.totalBytes }
 
         return InteractiveHealthCard(
             title: "Storage & Clutter",
@@ -171,7 +176,7 @@ struct CheckupDashboardView: View {
             metricColor: barColor,
             actionHint: "Open Storage X-Ray"
         ) {
-            store.selectedSection = .storage
+            navigation.selectedSection = .storage
         } content: {
             VStack(alignment: .leading, spacing: 10) {
                 GeometryReader { geo in
@@ -215,11 +220,11 @@ struct CheckupDashboardView: View {
     }
 
     private var appsHealthCard: some View {
-        let appCount = store.installedApps.count
-        let totalAppBytes = store.installedApps.reduce(UInt64(0)) { $0 &+ $1.totalBytes }
-        let orphanCount = store.orphanedLeftovers.count
-        let orphanBytes = store.orphanedLeftovers.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
-        let rosettaCount = store.installedApps.filter { $0.architecture == .intelRosetta }.count
+        let appCount = applications.installedApps.count
+        let totalAppBytes = applications.installedApps.reduce(UInt64(0)) { $0 &+ $1.totalBytes }
+        let orphanCount = applications.orphanedLeftovers.count
+        let orphanBytes = applications.orphanedLeftovers.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+        let rosettaCount = applications.installedApps.filter { $0.architecture == .intelRosetta }.count
         let accent = orphanCount > 0 ? MedicTheme.amber : MedicTheme.cyan
 
         return InteractiveHealthCard(
@@ -230,7 +235,7 @@ struct CheckupDashboardView: View {
             metricColor: MedicTheme.textPrimary,
             actionHint: "Open App Uninstaller"
         ) {
-            store.selectedSection = .applications
+            navigation.selectedSection = .applications
         } content: {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 8) {
@@ -269,7 +274,7 @@ struct CheckupDashboardView: View {
     }
 
     private var speedMemoryHealthCard: some View {
-        let mem = store.vitals.memory
+        let mem = telemetry.vitals.memory
         let swapGB = Double(mem.swapUsedBytes) / 1_073_741_824.0
         let accent = mem.pressureLevel == .normal ? MedicTheme.emerald : MedicTheme.color(for: mem.pressureLevel.severity)
 
@@ -277,14 +282,14 @@ struct CheckupDashboardView: View {
             title: "Speed & Memory",
             icon: "waveform.path.ecg",
             iconAccent: MedicTheme.cyan,
-            metricText: String(format: "%.0f%%", store.vitals.cpuTotalPercent),
-            metricColor: store.vitals.cpuTotalPercent >= 75 ? MedicTheme.amber : MedicTheme.textPrimary,
+            metricText: String(format: "%.0f%%", telemetry.vitals.cpuTotalPercent),
+            metricColor: telemetry.vitals.cpuTotalPercent >= 75 ? MedicTheme.amber : MedicTheme.textPrimary,
             actionHint: "Inspect Processes"
         ) {
-            store.selectedSection = .processes
+            navigation.selectedSection = .processes
         } content: {
             VStack(alignment: .leading, spacing: 10) {
-                SparklineChart(values: store.cpuHistory, maxValue: 100, strokeColor: MedicTheme.cyan, height: 26)
+                SparklineChart(values: telemetry.cpuHistory, maxValue: 100, strokeColor: MedicTheme.cyan, height: 26)
 
                 Divider().opacity(0.32)
 
@@ -302,8 +307,8 @@ struct CheckupDashboardView: View {
     }
 
     private var batteryHeatHealthCard: some View {
-        let b = store.battery
-        let thermal = store.vitals.thermalState
+        let b = telemetry.battery
+        let thermal = telemetry.vitals.thermalState
         let hasLiveBattery = b.isPresent && !b.isTelemetryRestricted
         let accent = MedicTheme.color(for: thermal.severity)
 
@@ -315,7 +320,7 @@ struct CheckupDashboardView: View {
             metricColor: hasLiveBattery ? (b.chargePercent <= 20 ? MedicTheme.amber : MedicTheme.textPrimary) : accent,
             actionHint: "Power & Network"
         ) {
-            store.selectedSection = .hardwareNetwork
+            navigation.selectedSection = .hardwareNetwork
         } content: {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 7) {
@@ -344,7 +349,7 @@ struct CheckupDashboardView: View {
                     } else {
                         keyValueLine("Thermal State", thermal.shortLabel, valueColor: accent)
                         keyValueLine("Cooling Design", "Fanless Silicon")
-                        keyValueLine("Uptime", ByteFormatterHelper.formatUptime(store.vitals.uptimeSeconds))
+                        keyValueLine("Uptime", ByteFormatterHelper.formatUptime(telemetry.vitals.uptimeSeconds))
                     }
                 }
             }
@@ -354,7 +359,7 @@ struct CheckupDashboardView: View {
     // MARK: - Recommended Next Steps
 
     private var recommendedNextStepsPanel: some View {
-        let items = store.checkupReport.prescriptions
+        let items = telemetry.checkupReport.prescriptions
         return VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 2) {
@@ -433,7 +438,7 @@ struct CheckupDashboardView: View {
                                 tone: idx == 0 ? .primary : .subtle,
                                 isCompact: true
                             ) {
-                                store.selectedSection = item.targetSection
+                                navigation.selectedSection = item.targetSection
                             }
                             .fixedSize()
                         }

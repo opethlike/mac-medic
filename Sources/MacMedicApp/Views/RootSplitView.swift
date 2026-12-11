@@ -2,28 +2,26 @@ import SwiftUI
 import MacMedicCore
 
 struct RootSplitView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    @Bindable var navigation: NavigationUIStore
 
     var body: some View {
         NavigationSplitView {
-            MedicSidebarView(store: store)
+            MedicSidebarView(navigation: navigation, telemetry: store.telemetry)
                 .navigationSplitViewColumnWidth(min: 224, ideal: 242, max: 272)
         } detail: {
-            MedicDetailStageView(store: store)
+            MedicDetailStageView(store: store, navigation: navigation)
         }
         .navigationSplitViewStyle(.balanced)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 HStack(spacing: 10) {
-                    if store.isRunningFullCheckup || store.isScanningStorage || store.isScanningApps {
+                    if navigation.isRunningFullCheckup || store.storage.isScanningStorage || store.applications.isScanningApps {
                         ProgressView()
                             .controlSize(.small)
                     }
 
-                    SeverityPill(
-                        text: "Health \(store.checkupReport.healthScore)",
-                        severity: store.checkupReport.severity
-                    )
+                    ToolbarHealthPill(telemetry: store.telemetry)
 
                     MedicActionButton(
                         "Run Checkup",
@@ -37,40 +35,40 @@ struct RootSplitView: View {
                 }
             }
         }
-        .sheet(item: $store.pendingTrash) { confirmation in
+        .sheet(item: $navigation.pendingTrash) { confirmation in
             TrashConfirmationSheet(confirmation: confirmation) {
                 store.executePendingTrash()
             } onCancel: {
-                store.pendingTrash = nil
+                navigation.pendingTrash = nil
             }
         }
-        .sheet(item: $store.pendingProcessAction) { confirmation in
+        .sheet(item: $navigation.pendingProcessAction) { confirmation in
             ProcessConfirmationSheet(confirmation: confirmation) {
                 store.executePendingProcessAction()
             } onCancel: {
-                store.pendingProcessAction = nil
+                navigation.pendingProcessAction = nil
             }
         }
         .overlay(alignment: .bottom) {
-            if let message = store.toastMessage {
-                MedicToastBanner(message: message, isError: store.toastIsError) {
-                    store.toastMessage = nil
+            if let message = navigation.toastMessage {
+                MedicToastBanner(message: message, isError: navigation.toastIsError) {
+                    navigation.toastMessage = nil
                 }
                 .padding(.bottom, 18)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.easeOut(duration: 0.2), value: store.toastMessage)
+        .animation(.easeOut(duration: 0.2), value: navigation.toastMessage)
     }
 }
 
 /// Pure SwiftUI 2-column shell matching RootSplitView cleanly for headless snapshot verification.
 struct SnapshotShellView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
 
     var body: some View {
         HStack(spacing: 0) {
-            MedicSidebarView(store: store)
+            MedicSidebarView(navigation: store.navigation, telemetry: store.telemetry)
                 .frame(width: 242)
                 .background(MedicTheme.sidebarBG)
 
@@ -80,16 +78,13 @@ struct SnapshotShellView: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
-                    Text(store.selectedSection.title)
+                    Text(store.navigation.selectedSection.title)
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(MedicTheme.textPrimary)
 
                     Spacer()
 
-                    SeverityPill(
-                        text: "Health \(store.checkupReport.healthScore)",
-                        severity: store.checkupReport.severity
-                    )
+                    ToolbarHealthPill(telemetry: store.telemetry)
 
                     MedicActionButton(
                         "Run Checkup",
@@ -112,15 +107,27 @@ struct SnapshotShellView: View {
                     .fill(MedicTheme.hairline)
                     .frame(height: 1)
 
-                MedicDetailStageView(store: store)
+                MedicDetailStageView(store: store, navigation: store.navigation)
             }
         }
         .background(MedicTheme.canvasBG)
     }
 }
 
+private struct ToolbarHealthPill: View {
+    let telemetry: TelemetryStore
+
+    var body: some View {
+        SeverityPill(
+            text: "Health \(telemetry.checkupReport.healthScore)",
+            severity: telemetry.checkupReport.severity
+        )
+    }
+}
+
 struct MedicSidebarView: View {
-    @ObservedObject var store: MedicStore
+    let navigation: NavigationUIStore
+    let telemetry: TelemetryStore
 
     private let groups: [(header: String, sections: [MedicSection])] = [
         ("Overview", [.checkup]),
@@ -150,7 +157,7 @@ struct MedicSidebarView: View {
                                 Capsule().strokeBorder(MedicTheme.medicalRed.opacity(0.32), lineWidth: 0.8)
                             )
                     }
-                    Text(store.vitals.chipBrand)
+                    Text(telemetry.chipBrand)
                         .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(MedicTheme.textSecondary)
                         .lineLimit(1)
@@ -181,10 +188,10 @@ struct MedicSidebarView: View {
                             ForEach(group.sections) { section in
                                 SidebarNavRow(
                                     section: section,
-                                    isSelected: store.selectedSection == section,
-                                    badgeCount: store.actionBadgeCounts[section]
+                                    isSelected: navigation.selectedSection == section,
+                                    badgeCount: navigation.actionBadgeCounts[section]
                                 ) {
-                                    store.selectedSection = section
+                                    navigation.selectedSection = section
                                 }
                             }
                         }
@@ -194,53 +201,8 @@ struct MedicSidebarView: View {
                 .padding(.vertical, 14)
             }
 
-            // Compact anodized live footer vitals well
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(MedicTheme.color(for: store.checkupReport.severity))
-                        .frame(width: 6, height: 6)
-                    Text("LIVE SYSTEM PULSE")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .tracking(0.7)
-                        .foregroundStyle(MedicTheme.textSecondary)
-                    Spacer()
-                }
-
-                footerRow(
-                    label: "SSD Free",
-                    value: ByteFormatterHelper.formatBytes(store.vitals.storage.strictFreeBytes),
-                    valueColor: store.vitals.storage.strictUsedFraction >= 0.88 ? MedicTheme.amber : MedicTheme.textPrimary
-                )
-                footerRow(
-                    label: "Swap Used",
-                    value: ByteFormatterHelper.formatMemory(store.vitals.memory.swapUsedBytes),
-                    valueColor: store.vitals.memory.swapUsedBytes >= 1_500_000_000 ? MedicTheme.amber : MedicTheme.textPrimary
-                )
-                footerRow(
-                    label: "Uptime",
-                    value: ByteFormatterHelper.formatUptime(store.vitals.uptimeSeconds),
-                    valueColor: MedicTheme.textSecondary
-                )
-            }
-            .padding(12)
-            .background(
-                RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [MedicTheme.panelTopBG.opacity(0.85), MedicTheme.panelBottomBG.opacity(0.95)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
-                    .strokeBorder(MedicTheme.hairline, lineWidth: 1)
-            )
-            .padding(.horizontal, 12)
-            .padding(.bottom, 14)
-            .padding(.top, 6)
+            // Compact anodized live footer vitals well (isolated so telemetry ticks do not invalidate sidebar rows)
+            SidebarLivePulseFooter(telemetry: telemetry)
         }
         .background(
             ZStack(alignment: .topLeading) {
@@ -253,6 +215,59 @@ struct MedicSidebarView: View {
                 )
             }
         )
+    }
+}
+
+private struct SidebarLivePulseFooter: View {
+    let telemetry: TelemetryStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(MedicTheme.color(for: telemetry.checkupReport.severity))
+                    .frame(width: 6, height: 6)
+                Text("LIVE SYSTEM PULSE")
+                    .font(.system(size: 9.5, weight: .bold))
+                    .tracking(0.7)
+                    .foregroundStyle(MedicTheme.textSecondary)
+                Spacer()
+            }
+
+            footerRow(
+                label: "SSD Free",
+                value: ByteFormatterHelper.formatBytes(telemetry.vitals.storage.strictFreeBytes),
+                valueColor: telemetry.vitals.storage.strictUsedFraction >= 0.88 ? MedicTheme.amber : MedicTheme.textPrimary
+            )
+            footerRow(
+                label: "Swap Used",
+                value: ByteFormatterHelper.formatMemory(telemetry.vitals.memory.swapUsedBytes),
+                valueColor: telemetry.vitals.memory.swapUsedBytes >= 1_500_000_000 ? MedicTheme.amber : MedicTheme.textPrimary
+            )
+            footerRow(
+                label: "Uptime",
+                value: ByteFormatterHelper.formatUptime(telemetry.vitals.uptimeSeconds),
+                valueColor: MedicTheme.textSecondary
+            )
+        }
+        .padding(12)
+        .background(
+            RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
+                .fill(
+                    LinearGradient(
+                        colors: [MedicTheme.panelTopBG.opacity(0.85), MedicTheme.panelBottomBG.opacity(0.95)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
+                .strokeBorder(MedicTheme.hairline, lineWidth: 1)
+        )
+        .padding(.horizontal, 12)
+        .padding(.bottom, 14)
+        .padding(.top, 6)
     }
 
     private func footerRow(label: String, value: String, valueColor: Color) -> some View {
@@ -355,28 +370,46 @@ private struct SidebarNavRow: View {
 }
 
 struct MedicDetailStageView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    let navigation: NavigationUIStore
 
     var body: some View {
         ZStack {
             MedicTheme.canvasBackdrop
 
             Group {
-                switch store.selectedSection {
+                switch navigation.selectedSection {
                 case .checkup:
-                    CheckupDashboardView(store: store)
+                    CheckupDashboardView(
+                        store: store,
+                        telemetry: store.telemetry,
+                        navigation: store.navigation,
+                        applications: store.applications,
+                        cleanup: store.cleanup,
+                        startup: store.startup
+                    )
                 case .storage:
-                    StorageXRayView(store: store)
+                    StorageXRayView(store: store, storage: store.storage)
                 case .processes:
-                    SystemProcessesView(store: store)
+                    SystemProcessesView(
+                        store: store,
+                        telemetry: store.telemetry,
+                        processesUI: store.processesUI,
+                        startup: store.startup,
+                        navigation: store.navigation
+                    )
                 case .applications:
-                    ApplicationsDoctorView(store: store)
+                    ApplicationsDoctorView(store: store, applications: store.applications)
                 case .cleanup:
-                    JunkCleanupRxView(store: store)
+                    JunkCleanupRxView(store: store, cleanup: store.cleanup)
                 case .startup:
-                    StartupAgentsView(store: store)
+                    StartupAgentsView(store: store, startup: store.startup)
                 case .hardwareNetwork:
-                    HardwareNetworkView(store: store)
+                    HardwareNetworkView(
+                        store: store,
+                        telemetry: store.telemetry,
+                        navigation: store.navigation
+                    )
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

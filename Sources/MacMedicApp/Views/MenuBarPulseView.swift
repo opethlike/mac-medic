@@ -3,14 +3,15 @@ import AppKit
 import MacMedicCore
 
 struct MenuBarPulseView: View {
-    @ObservedObject var store: MedicStore
+    let telemetry: TelemetryStore
+    let navigation: NavigationUIStore
     var onOpenMainWindow: () -> Void
 
     var body: some View {
-        let report = store.checkupReport
-        let s = store.vitals.storage
-        let mem = store.vitals.memory
-        let topCulprit = store.processes.first(where: { !$0.isProtectedSystemProcess })
+        let report = telemetry.checkupReport
+        let s = telemetry.vitals.storage
+        let mem = telemetry.vitals.memory
+        let topCulprit = telemetry.processes.first(where: { !$0.isProtectedSystemProcess })
 
         VStack(alignment: .leading, spacing: 13) {
             // Header with prominent 46x46 sculpted Medical Cross Emblem
@@ -32,7 +33,7 @@ struct MenuBarPulseView: View {
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundStyle(MedicTheme.color(for: report.severity))
                         .lineLimit(1)
-                    Text("\(store.vitals.chipBrand) · \(store.vitals.thermalState.shortLabel)")
+                    Text("\(telemetry.vitals.chipBrand) · \(telemetry.vitals.thermalState.shortLabel)")
                         .font(.system(size: 10.5))
                         .foregroundStyle(MedicTheme.textSecondary)
                 }
@@ -48,9 +49,9 @@ struct MenuBarPulseView: View {
             VStack(spacing: 10) {
                 pulseBar(
                     label: "CPU Load",
-                    valueText: String(format: "%.1f%%", store.vitals.cpuTotalPercent),
-                    fraction: store.vitals.cpuTotalPercent / 100.0,
-                    color: store.vitals.cpuTotalPercent >= 75 ? MedicTheme.amber : MedicTheme.cyan
+                    valueText: String(format: "%.1f%%", telemetry.vitals.cpuTotalPercent),
+                    fraction: telemetry.vitals.cpuTotalPercent / 100.0,
+                    color: telemetry.vitals.cpuTotalPercent >= 75 ? MedicTheme.amber : MedicTheme.cyan
                 )
                 pulseBar(
                     label: "Memory & Swap",
@@ -65,12 +66,12 @@ struct MenuBarPulseView: View {
                     color: s.strictUsedFraction >= 0.90 ? MedicTheme.coral : (s.strictUsedFraction >= 0.85 ? MedicTheme.amber : MedicTheme.emerald)
                 )
 
-                if store.battery.isPresent && !store.battery.isTelemetryRestricted {
+                if telemetry.battery.isPresent && !telemetry.battery.isTelemetryRestricted {
                     pulseBar(
                         label: "Battery",
-                        valueText: "\(store.battery.chargePercent)% · \(String(format: "%.1f W", abs(store.battery.wattage)))",
-                        fraction: Double(store.battery.chargePercent) / 100.0,
-                        color: store.battery.chargePercent <= 20 ? MedicTheme.amber : MedicTheme.emerald
+                        valueText: "\(telemetry.battery.chargePercent)% · \(String(format: "%.1f W", abs(telemetry.battery.wattage)))",
+                        fraction: Double(telemetry.battery.chargePercent) / 100.0,
+                        color: telemetry.battery.chargePercent <= 20 ? MedicTheme.amber : MedicTheme.emerald
                     )
                 }
             }
@@ -112,7 +113,7 @@ struct MenuBarPulseView: View {
                         tone: .destructive,
                         isCompact: true
                     ) {
-                        store.pendingProcessAction = PendingProcessConfirmation(process: top, force: false)
+                        navigation.pendingProcessAction = PendingProcessConfirmation(process: top, force: false)
                         onOpenMainWindow()
                     }
                 }

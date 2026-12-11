@@ -25,12 +25,12 @@ struct MacMedicEntry {
 }
 
 struct MacMedicSwiftUIApp: App {
-    @StateObject private var store = MedicStore(autoStart: true)
+    @State private var store = MedicStore(autoStart: true)
     @Environment(\.openWindow) private var openWindow
 
     var body: some Scene {
         Window("Mac Medic", id: "main") {
-            RootSplitView(store: store)
+            RootSplitView(store: store, navigation: store.navigation)
                 .frame(minWidth: 1020, minHeight: 680)
                 .tint(MedicTheme.emerald)
         }
@@ -40,7 +40,7 @@ struct MacMedicSwiftUIApp: App {
             CommandMenu("Care & Diagnostics") {
                 ForEach(MedicSection.allCases) { section in
                     Button(section.title) {
-                        store.selectedSection = section
+                        store.navigation.selectedSection = section
                     }
                     .keyboardShortcut(KeyEquivalent(section.shortcutKey), modifiers: .command)
                 }
@@ -53,7 +53,7 @@ struct MacMedicSwiftUIApp: App {
         }
 
         MenuBarExtra("Mac Medic", systemImage: "cross.case.fill") {
-            MenuBarPulseView(store: store) {
+            MenuBarPulseView(telemetry: store.telemetry, navigation: store.navigation) {
                 openWindow(id: "main")
                 NSApp.activate(ignoringOtherApps: true)
             }
@@ -88,11 +88,11 @@ enum SnapshotExporter {
         ]
 
         for shot in shots {
-            store.selectedSection = shot.section
+            store.navigation.selectedSection = shot.section
             if let mode = shot.storageMode {
-                store.storageVisualMode = mode
+                store.storage.storageVisualMode = mode
             }
-            store.appsTabIndex = shot.appsTab
+            store.applications.appsTabIndex = shot.appsTab
 
             let view = SnapshotShellView(store: store)
                 .frame(width: 1440, height: 900)
@@ -103,7 +103,7 @@ enum SnapshotExporter {
         }
 
         // Tightly fitted dark-mode MenuBarPulseView capture with zero white border
-        let pulseCard = MenuBarPulseView(store: store, onOpenMainWindow: {})
+        let pulseCard = MenuBarPulseView(telemetry: store.telemetry, navigation: store.navigation, onOpenMainWindow: {})
             .clipShape(RoundedRectangle(cornerRadius: MedicTheme.radiusLG, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: MedicTheme.radiusLG, style: .continuous)
@@ -145,9 +145,9 @@ enum SnapshotExporter {
             ("light-07-hardware.png", .hardwareNetwork, nil)
         ]
         for shot in lightShots {
-            store.selectedSection = shot.1
-            if let mode = shot.2 { store.storageVisualMode = mode }
-            store.appsTabIndex = 0
+            store.navigation.selectedSection = shot.1
+            if let mode = shot.2 { store.storage.storageVisualMode = mode }
+            store.applications.appsTabIndex = 0
             let view = SnapshotShellView(store: store)
                 .frame(width: 1440, height: 900)
                 .preferredColorScheme(.light)
@@ -156,7 +156,7 @@ enum SnapshotExporter {
         }
 
         // Light Mode MenuBarPulse
-        let lightPulse = MenuBarPulseView(store: store, onOpenMainWindow: {})
+        let lightPulse = MenuBarPulseView(telemetry: store.telemetry, navigation: store.navigation, onOpenMainWindow: {})
             .clipShape(RoundedRectangle(cornerRadius: MedicTheme.radiusLG, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: MedicTheme.radiusLG, style: .continuous).strokeBorder(MedicTheme.hairline, lineWidth: 1))
             .padding(16)
@@ -173,9 +173,9 @@ enum SnapshotExporter {
             ("compact-07-hardware.png", .hardwareNetwork, nil)
         ]
         for shot in compactShots {
-            store.selectedSection = shot.1
-            if let mode = shot.2 { store.storageVisualMode = mode }
-            store.appsTabIndex = 0
+            store.navigation.selectedSection = shot.1
+            if let mode = shot.2 { store.storage.storageVisualMode = mode }
+            store.applications.appsTabIndex = 0
             let view = SnapshotShellView(store: store)
                 .frame(width: 1020, height: 680)
                 .preferredColorScheme(.dark)
@@ -184,7 +184,7 @@ enum SnapshotExporter {
         }
 
         // Also refresh Dark Mode MenuBarPulse to verify SeverityPill & Top Memory App truncation fix
-        let darkPulse = MenuBarPulseView(store: store, onOpenMainWindow: {})
+        let darkPulse = MenuBarPulseView(telemetry: store.telemetry, navigation: store.navigation, onOpenMainWindow: {})
             .clipShape(RoundedRectangle(cornerRadius: MedicTheme.radiusLG, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: MedicTheme.radiusLG, style: .continuous).strokeBorder(MedicTheme.specularTop, lineWidth: 1))
             .padding(16)

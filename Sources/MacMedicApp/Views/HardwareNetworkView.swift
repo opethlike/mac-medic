@@ -3,7 +3,9 @@ import AppKit
 import MacMedicCore
 
 struct HardwareNetworkView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    let telemetry: TelemetryStore
+    let navigation: NavigationUIStore
 
     var body: some View {
         ScrollView {
@@ -27,7 +29,7 @@ struct HardwareNetworkView: View {
     // MARK: - Section 1A: Tactile MacBook Air Battery Studio Card
 
     private var batteryStudioPanel: some View {
-        let b = store.battery
+        let b = telemetry.battery
         let cycleProgress = min(1.0, max(0.0, Double(b.cycleCount) / 1000.0))
         let healthSeverity: SeverityLevel = b.healthPercent >= 85 ? .healthy : (b.healthPercent >= 80 ? .warning : .critical)
         let chargeFillColor: Color = b.chargePercent >= 40 ? MedicTheme.emerald : (b.chargePercent >= 20 ? MedicTheme.amber : MedicTheme.coral)
@@ -286,8 +288,8 @@ struct HardwareNetworkView: View {
     // MARK: - Section 1B: Visual Fanless Thermal Meter
 
     private var fanlessThermalStudioPanel: some View {
-        let thermal = store.vitals.thermalState
-        let topCPU = store.processes.max(by: { $0.cpuPercent < $1.cpuPercent })
+        let thermal = telemetry.vitals.thermalState
+        let topCPU = telemetry.processes.max(by: { $0.cpuPercent < $1.cpuPercent })
         let stageIndex: Int = {
             switch thermal {
             case .nominal: return 0
@@ -302,7 +304,7 @@ struct HardwareNetworkView: View {
                     Text("Fanless Silicon Thermals")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundStyle(MedicTheme.textPrimary)
-                    Text("\(store.vitals.chipBrand) · Passive aluminum cooling")
+                    Text("\(telemetry.vitals.chipBrand) · Passive aluminum cooling")
                         .font(.system(size: 11.5))
                         .foregroundStyle(MedicTheme.textSecondary)
                         .lineLimit(1)
@@ -352,13 +354,13 @@ struct HardwareNetworkView: View {
             // Silicon Core Load Bars
             VStack(spacing: 9) {
                 coreLoadBarRow(
-                    title: "Performance Cores (\(store.vitals.pCoreCount))",
-                    percent: store.vitals.pCoreUsagePercent,
-                    accent: store.vitals.pCoreUsagePercent >= 75 ? MedicTheme.amber : MedicTheme.cyan
+                    title: "Performance Cores (\(telemetry.vitals.pCoreCount))",
+                    percent: telemetry.vitals.pCoreUsagePercent,
+                    accent: telemetry.vitals.pCoreUsagePercent >= 75 ? MedicTheme.amber : MedicTheme.cyan
                 )
                 coreLoadBarRow(
-                    title: "Efficiency Cores (\(store.vitals.eCoreCount))",
-                    percent: store.vitals.eCoreUsagePercent,
+                    title: "Efficiency Cores (\(telemetry.vitals.eCoreCount))",
+                    percent: telemetry.vitals.eCoreUsagePercent,
                     accent: MedicTheme.emerald
                 )
                 if let topCPU {
@@ -452,8 +454,8 @@ struct HardwareNetworkView: View {
     // MARK: - Section 2: Network & Quick Maintenance Panel
 
     private var networkAndMaintenancePanel: some View {
-        let net = store.network
-        let maxRate = max(500_000.0, (store.netDownHistory + store.netUpHistory).max() ?? 500_000.0)
+        let net = telemetry.network
+        let maxRate = max(500_000.0, (telemetry.netDownHistory + telemetry.netUpHistory).max() ?? 500_000.0)
 
         return VStack(alignment: .leading, spacing: 15) {
             HStack(spacing: 10) {
@@ -495,7 +497,7 @@ struct HardwareNetworkView: View {
                             .monospacedDigit()
                             .foregroundStyle(MedicTheme.emerald)
                     }
-                    SparklineChart(values: store.netDownHistory, maxValue: maxRate, strokeColor: MedicTheme.emerald, height: 38)
+                    SparklineChart(values: telemetry.netDownHistory, maxValue: maxRate, strokeColor: MedicTheme.emerald, height: 38)
                 }
                 .frame(maxWidth: .infinity)
 
@@ -514,7 +516,7 @@ struct HardwareNetworkView: View {
                             .monospacedDigit()
                             .foregroundStyle(MedicTheme.cyan)
                     }
-                    SparklineChart(values: store.netUpHistory, maxValue: maxRate, strokeColor: MedicTheme.cyan, height: 38)
+                    SparklineChart(values: telemetry.netUpHistory, maxValue: maxRate, strokeColor: MedicTheme.cyan, height: 38)
                 }
                 .frame(maxWidth: .infinity)
 
@@ -557,11 +559,11 @@ struct HardwareNetworkView: View {
 
                 HStack(spacing: 8) {
                     MedicActionButton(
-                        store.isPingingNetwork ? "Testing…" : "Test Latency",
+                        telemetry.isPingingNetwork ? "Testing…" : "Test Latency",
                         icon: "antenna.radiowaves.left.and.right",
                         tone: .primary,
                         isCompact: true,
-                        isDisabled: store.isPingingNetwork
+                        isDisabled: telemetry.isPingingNetwork
                     ) {
                         Task { await store.runNetworkPing() }
                     }
@@ -614,7 +616,7 @@ struct HardwareNetworkView: View {
     // MARK: - Section 3: Active Local Dev Servers (Listening Ports)
 
     private var localDevServersPanel: some View {
-        let ports = store.network.listeningPorts
+        let ports = telemetry.network.listeningPorts
 
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
@@ -738,9 +740,9 @@ struct HardwareNetworkView: View {
                     store.showToast("Copied \(urlStr)", isError: false)
                 }
 
-                if let proc = store.processes.first(where: { $0.pid == item.pid }), !proc.isProtectedSystemProcess {
+                if let proc = telemetry.processes.first(where: { $0.pid == item.pid }), !proc.isProtectedSystemProcess {
                     MedicActionButton("Stop Server", icon: "stop.circle", tone: .destructive, isCompact: true) {
-                        store.pendingProcessAction = PendingProcessConfirmation(process: proc, force: false)
+                        navigation.pendingProcessAction = PendingProcessConfirmation(process: proc, force: false)
                     }
                 }
             }

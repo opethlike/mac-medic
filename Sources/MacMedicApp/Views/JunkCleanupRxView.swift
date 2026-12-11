@@ -2,12 +2,13 @@ import SwiftUI
 import MacMedicCore
 
 struct JunkCleanupRxView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    let cleanup: CleanupStore
 
     var body: some View {
-        let selectedItems = store.totalSelectedCleanupItems
-        let selectedBytes = store.totalSelectedCleanupBytes
-        let totalFound = store.cleanupGroups.filter(\.isActionableTrash).reduce(UInt64(0)) { $0 &+ $1.totalBytes }
+        let selectedItems = cleanup.totalSelectedCleanupItems
+        let selectedBytes = cleanup.totalSelectedCleanupBytes
+        let totalFound = cleanup.cleanupGroups.filter(\.isActionableTrash).reduce(UInt64(0)) { $0 &+ $1.totalBytes }
 
         VStack(spacing: 0) {
             // Top Action Summary Header
@@ -74,7 +75,7 @@ struct JunkCleanupRxView: View {
                 VStack(spacing: 16) {
                     quickSystemTuneUpCard
 
-                    ForEach(store.cleanupGroups) { group in
+                    ForEach(cleanup.cleanupGroups) { group in
                         cleanupGroupPanel(group)
                     }
                 }

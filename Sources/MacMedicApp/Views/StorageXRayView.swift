@@ -4,10 +4,12 @@ import MacMedicCore
 // MARK: - Storage X-Ray Workbench
 
 struct StorageXRayView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    @Bindable var storage: StorageStore
+    @State private var hoveredStorageNode: StorageNode?
 
     private var basketNodeIDs: Set<String> {
-        Set(store.cleanupBasket.map(\.id))
+        Set(storage.cleanupBasket.map(\.id))
     }
 
     var body: some View {
@@ -17,9 +19,9 @@ struct StorageXRayView: View {
                 .fill(MedicTheme.hairline)
                 .frame(height: 1)
 
-            if store.isScanningStorage && store.storageScanResult == nil {
+            if storage.isScanningStorage && storage.storageScanResult == nil {
                 scanningPlaceholder
-            } else if let result = store.storageScanResult, let activeRoot = store.currentDrillNode {
+            } else if let result = storage.storageScanResult, let activeRoot = storage.currentDrillNode {
                 VStack(spacing: 0) {
                     HStack(spacing: 0) {
                         VStack(spacing: 0) {
@@ -29,22 +31,22 @@ struct StorageXRayView: View {
                                 .frame(height: 1)
 
                             Group {
-                                switch store.storageVisualMode {
+                                switch storage.storageVisualMode {
                                 case .treemap:
                                     TreemapCanvasView(
                                         rootNode: activeRoot,
                                         basketNodeIDs: basketNodeIDs,
-                                        hoveredNode: $store.hoveredStorageNode,
-                                        selectedNode: $store.selectedStorageNode,
+                                        hoveredNode: $hoveredStorageNode,
+                                        selectedNode: $storage.selectedStorageNode,
                                         onDrillDown: { store.drillIntoStorageNode($0) }
                                     )
                                 case .sunburst:
                                     SunburstCanvasView(
                                         rootNode: activeRoot,
-                                        canStepUp: store.breadcrumbStack.count > 1,
+                                        canStepUp: storage.breadcrumbStack.count > 1,
                                         basketNodeIDs: basketNodeIDs,
-                                        hoveredNode: $store.hoveredStorageNode,
-                                        selectedNode: $store.selectedStorageNode,
+                                        hoveredNode: $hoveredStorageNode,
+                                        selectedNode: $storage.selectedStorageNode,
                                         onDrillDown: { store.drillIntoStorageNode($0) },
                                         onStepUp: { store.stepUpStorageLevel() }
                                     )
@@ -52,11 +54,11 @@ struct StorageXRayView: View {
                                     StorageCategorySpectrumView(
                                         result: result,
                                         basketNodeIDs: basketNodeIDs,
-                                        selectedNodeID: store.selectedStorageNode?.id,
-                                        onSelectNode: { store.selectedStorageNode = $0 }
+                                        selectedNodeID: storage.selectedStorageNode?.id,
+                                        onSelectNode: { storage.selectedStorageNode = $0 }
                                     )
                                 case .largeFiles:
-                                    StorageLargeFilesView(store: store, files: result.largeFiles)
+                                    StorageLargeFilesView(store: store, storage: storage, files: result.largeFiles)
                                 }
                             }
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -65,15 +67,16 @@ struct StorageXRayView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .clipped()
 
-                        if store.storageVisualMode != .largeFiles {
+                        if storage.storageVisualMode != .largeFiles {
                             Rectangle()
                                 .fill(MedicTheme.hairline)
                                 .frame(width: 1)
 
                             StorageInspectorSidebar(
                                 store: store,
-                                node: store.hoveredStorageNode ?? store.selectedStorageNode ?? activeRoot,
-                                isLiveHoverPreview: store.hoveredStorageNode != nil,
+                                storage: storage,
+                                node: hoveredStorageNode ?? storage.selectedStorageNode ?? activeRoot,
+                                isLiveHoverPreview: hoveredStorageNode != nil,
                                 parentSizeBytes: max(1, activeRoot.sizeBytes)
                             )
                             .frame(width: 292)
@@ -81,8 +84,8 @@ struct StorageXRayView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if !store.cleanupBasket.isEmpty {
-                        CleanupBasketTrayView(store: store)
+                    if !storage.cleanupBasket.isEmpty {
+                        CleanupBasketTrayView(store: store, storage: storage)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
                 }
@@ -91,6 +94,16 @@ struct StorageXRayView: View {
             }
         }
         .background(MedicTheme.canvasBG)
+        .onChange(of: storage.breadcrumbStack.map(\.id)) {
+            if hoveredStorageNode != nil {
+                hoveredStorageNode = nil
+            }
+        }
+        .onChange(of: storage.scanRevision) {
+            if hoveredStorageNode != nil {
+                hoveredStorageNode = nil
+            }
+        }
     }
 
     // MARK: - Top Control Bar
@@ -139,10 +152,10 @@ struct StorageXRayView: View {
                     StorageModeTabPill(
                         title: mode.rawValue,
                         icon: iconForVisualMode(mode),
-                        isActive: store.storageVisualMode == mode
+                        isActive: storage.storageVisualMode == mode
                     ) {
                         withAnimation(.easeInOut(duration: 0.16)) {
-                            store.storageVisualMode = mode
+                            storage.storageVisualMode = mode
                         }
                     }
                 }
@@ -164,10 +177,10 @@ struct StorageXRayView: View {
             // Tactile Rescan Button
             StorageIconButton(
                 systemName: "arrow.clockwise",
-                isSpinning: store.isScanningStorage,
+                isSpinning: storage.isScanningStorage,
                 helpText: "Rescan target folder"
             ) {
-                store.startStorageScan(at: store.storageTargetURL)
+                store.startStorageScan(at: storage.storageTargetURL)
             }
         }
         .padding(.horizontal, 18)
@@ -176,7 +189,7 @@ struct StorageXRayView: View {
     }
 
     private func presetPill(_ title: String, icon: String, url: URL) -> some View {
-        let isCurrent = store.storageTargetURL.standardizedFileURL.path == url.standardizedFileURL.path
+        let isCurrent = storage.storageTargetURL.standardizedFileURL.path == url.standardizedFileURL.path
         return StorageStudioPillButton(title: title, icon: icon, isActive: isCurrent) {
             store.startStorageScan(at: url)
         }
@@ -195,7 +208,7 @@ struct StorageXRayView: View {
 
     private func breadcrumbBar(result: StorageScanResult, activeRoot: StorageNode) -> some View {
         HStack(spacing: 8) {
-            if store.breadcrumbStack.count > 1 {
+            if storage.breadcrumbStack.count > 1 {
                 StorageStudioPillButton(
                     title: "Up",
                     icon: "arrow.up.left",
@@ -208,8 +221,8 @@ struct StorageXRayView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
-                    ForEach(Array(store.breadcrumbStack.enumerated()), id: \.element.id) { idx, node in
-                        let isLast = idx == store.breadcrumbStack.count - 1
+                    ForEach(Array(storage.breadcrumbStack.enumerated()), id: \.element.id) { idx, node in
+                        let isLast = idx == storage.breadcrumbStack.count - 1
                         if idx > 0 {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 9, weight: .bold))
@@ -228,11 +241,11 @@ struct StorageXRayView: View {
 
             Spacer(minLength: 8)
 
-            if store.isScanningStorage {
+            if storage.isScanningStorage {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.mini)
-                    Text("Scanning \(store.storageProgress.scannedFiles.formatted()) files…")
+                    Text("Scanning \(storage.storageProgress.scannedFiles.formatted()) files…")
                         .font(.system(size: 11.5, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(MedicTheme.textSecondary)
@@ -295,12 +308,12 @@ struct StorageXRayView: View {
             Text("Mapping Storage X-Ray…")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(MedicTheme.textPrimary)
-            Text("\(store.storageProgress.scannedFiles.formatted()) files · \(ByteFormatterHelper.formatBytes(store.storageProgress.bytesTallied))")
+            Text("\(storage.storageProgress.scannedFiles.formatted()) files · \(ByteFormatterHelper.formatBytes(storage.storageProgress.bytesTallied))")
                 .font(.system(size: 12.5, weight: .semibold))
                 .monospacedDigit()
                 .foregroundStyle(MedicTheme.emerald)
-            if !store.storageProgress.currentDirectory.isEmpty {
-                Text(store.storageProgress.currentDirectory)
+            if !storage.storageProgress.currentDirectory.isEmpty {
+                Text(storage.storageProgress.currentDirectory)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(MedicTheme.textSecondary)
                     .lineLimit(1)
@@ -650,9 +663,10 @@ struct TreemapCanvasView: View {
                         .onContinuousHover { phase in
                             switch phase {
                             case .active(let pt):
-                                hoveredNode = rects.first(where: { $0.cgRect.contains(pt) })?.node
+                                let newNode = rects.first(where: { $0.cgRect.contains(pt) })?.node
+                                StorageHoverDeduplicator.apply(newNode, to: &hoveredNode)
                             case .ended:
-                                hoveredNode = nil
+                                StorageHoverDeduplicator.apply(nil, to: &hoveredNode)
                             }
                         }
                         .onTapGesture { location in
@@ -890,15 +904,16 @@ struct SunburstCanvasView: View {
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let pt):
-                            hoveredNode = hitTestSunburst(
+                            let newNode = hitTestSunburst(
                                 pt: pt,
                                 center: center,
                                 innerR: innerHubRadius,
                                 step: ringStep,
                                 arcs: arcs
                             )
+                            StorageHoverDeduplicator.apply(newNode, to: &hoveredNode)
                         case .ended:
-                            hoveredNode = nil
+                            StorageHoverDeduplicator.apply(nil, to: &hoveredNode)
                         }
                     }
                     .onTapGesture { pt in
@@ -970,9 +985,9 @@ struct SunburstCanvasView: View {
                                 isInBasket: basketNodeIDs.contains(child.id),
                                 onHoverChanged: { hovering in
                                     if hovering {
-                                        hoveredNode = child
+                                        StorageHoverDeduplicator.apply(child, to: &hoveredNode)
                                     } else if hoveredNode?.id == child.id {
-                                        hoveredNode = nil
+                                        StorageHoverDeduplicator.apply(nil, to: &hoveredNode)
                                     }
                                 },
                                 onSelect: {
@@ -1476,19 +1491,21 @@ struct StorageCategorySpectrumView: View {
 // MARK: - View D: Large & Forgotten Files
 
 struct StorageLargeFilesView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    let storage: StorageStore
     let files: [LargeFileItem]
 
     private var filtered: [LargeFileItem] {
-        let minBytes = UInt64(store.largeFileMinMB) * 1_000_000
+        let minBytes = UInt64(storage.largeFileMinMB) * 1_000_000
         return files.filter { item in
-            item.sizeBytes >= minBytes && (!store.largeFilesStaleOnly || item.isStale)
+            item.sizeBytes >= minBytes && (!storage.largeFilesStaleOnly || item.isStale)
         }
     }
 
     var body: some View {
-        let selectedItems = filtered.filter { store.selectedLargeFilePaths.contains($0.id) }
+        let selectedItems = filtered.filter { storage.selectedLargeFilePaths.contains($0.id) }
         let selectedTotal = selectedItems.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+        let basketNodeIDs = Set(storage.cleanupBasket.map(\.id))
 
         VStack(spacing: 0) {
             // Tactile Filter & Bulk Action Bar
@@ -1496,13 +1513,13 @@ struct StorageLargeFilesView: View {
                 // Threshold segmented pills
                 HStack(spacing: 3) {
                     ForEach([50, 250, 1000], id: \.self) { mb in
-                        let active = store.largeFileMinMB == mb
+                        let active = storage.largeFileMinMB == mb
                         StorageModeTabPill(
                             title: mb == 1000 ? "> 1 GB" : "> \(mb) MB",
                             icon: nil,
                             isActive: active
                         ) {
-                            store.largeFileMinMB = mb
+                            storage.largeFileMinMB = mb
                         }
                     }
                 }
@@ -1522,15 +1539,15 @@ struct StorageLargeFilesView: View {
 
                 // Custom Stale Filter Toggle (ZERO stock .toggleStyle(.checkbox))
                 HStack(spacing: 7) {
-                    MedicCheckButton(isChecked: store.largeFilesStaleOnly) {
-                        store.largeFilesStaleOnly.toggle()
+                    MedicCheckButton(isChecked: storage.largeFilesStaleOnly) {
+                        storage.largeFilesStaleOnly.toggle()
                     }
                     Button {
-                        store.largeFilesStaleOnly.toggle()
+                        storage.largeFilesStaleOnly.toggle()
                     } label: {
                         Text("Stale (90+ days untouched)")
                             .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(store.largeFilesStaleOnly ? MedicTheme.amber : MedicTheme.textPrimary)
+                            .foregroundStyle(storage.largeFilesStaleOnly ? MedicTheme.amber : MedicTheme.textPrimary)
                             .lineLimit(1)
                     }
                     .buttonStyle(.plain)
@@ -1539,12 +1556,12 @@ struct StorageLargeFilesView: View {
                 .padding(.vertical, 5)
                 .background(
                     RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
-                        .fill(store.largeFilesStaleOnly ? MedicTheme.amber.opacity(0.12) : MedicTheme.surfaceBG.opacity(0.65))
+                        .fill(storage.largeFilesStaleOnly ? MedicTheme.amber.opacity(0.12) : MedicTheme.surfaceBG.opacity(0.65))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: MedicTheme.radiusMD, style: .continuous)
                         .strokeBorder(
-                            store.largeFilesStaleOnly ? MedicTheme.amber.opacity(0.35) : MedicTheme.hairline,
+                            storage.largeFilesStaleOnly ? MedicTheme.amber.opacity(0.35) : MedicTheme.hairline,
                             lineWidth: 1
                         )
                 )
@@ -1573,8 +1590,8 @@ struct StorageLargeFilesView: View {
                         urls: urls,
                         estimatedSizes: sizes
                     ) {
-                        store.selectedLargeFilePaths.removeAll()
-                        store.startStorageScan(at: store.storageTargetURL)
+                        storage.selectedLargeFilePaths.removeAll()
+                        store.startStorageScan(at: storage.storageTargetURL)
                     }
                 }
             }
@@ -1625,7 +1642,26 @@ struct StorageLargeFilesView: View {
                 ScrollView {
                     LazyVStack(spacing: 0) {
                         ForEach(filtered) { item in
-                            StorageLargeFileRow(store: store, item: item)
+                            let isChecked = storage.selectedLargeFilePaths.contains(item.id)
+                            let isInBasket = basketNodeIDs.contains(item.url.path)
+                            StorageLargeFileRow(
+                                item: item,
+                                isChecked: isChecked,
+                                isInBasket: isInBasket,
+                                onToggleSelect: {
+                                    if storage.selectedLargeFilePaths.contains(item.id) {
+                                        storage.selectedLargeFilePaths.remove(item.id)
+                                    } else {
+                                        storage.selectedLargeFilePaths.insert(item.id)
+                                    }
+                                },
+                                onToggleBasket: { node in
+                                    store.toggleCleanupBasket(node)
+                                },
+                                onReveal: {
+                                    store.revealInFinder(item.url)
+                                }
+                            )
                             Rectangle()
                                 .fill(MedicTheme.hairline.opacity(0.45))
                                 .frame(height: 1)
@@ -1638,8 +1674,12 @@ struct StorageLargeFilesView: View {
 }
 
 private struct StorageLargeFileRow: View {
-    @ObservedObject var store: MedicStore
     let item: LargeFileItem
+    let isChecked: Bool
+    let isInBasket: Bool
+    let onToggleSelect: () -> Void
+    let onToggleBasket: (StorageNode) -> Void
+    let onReveal: () -> Void
     @StateObject private var hover = StorageHoverState()
 
     private var itemNode: StorageNode {
@@ -1657,18 +1697,12 @@ private struct StorageLargeFileRow: View {
     }
 
     var body: some View {
-        let checked = store.selectedLargeFilePaths.contains(item.id)
-        let inBasket = store.isInCleanupBasket(itemNode)
         let canTrash = SafeRemediationService.isSafeToTrash(item.url)
         let categoryColor = MedicTheme.color(for: item.category)
 
         HStack(spacing: 12) {
-            MedicCheckButton(isChecked: checked) {
-                if checked {
-                    store.selectedLargeFilePaths.remove(item.id)
-                } else {
-                    store.selectedLargeFilePaths.insert(item.id)
-                }
+            MedicCheckButton(isChecked: isChecked) {
+                onToggleSelect()
             }
             .frame(width: 22)
 
@@ -1741,12 +1775,12 @@ private struct StorageLargeFileRow: View {
             HStack(spacing: 6) {
                 if canTrash {
                     MedicActionButton(
-                        inBasket ? "✓ Basket" : "+ Basket",
-                        icon: inBasket ? "checkmark.circle.fill" : "tray.and.arrow.down",
-                        tone: inBasket ? .primary : .subtle,
+                        isInBasket ? "✓ Basket" : "+ Basket",
+                        icon: isInBasket ? "checkmark.circle.fill" : "tray.and.arrow.down",
+                        tone: isInBasket ? .primary : .subtle,
                         isCompact: true
                     ) {
-                        store.toggleCleanupBasket(itemNode)
+                        onToggleBasket(itemNode)
                     }
                 }
 
@@ -1756,7 +1790,7 @@ private struct StorageLargeFileRow: View {
                     tone: .subtle,
                     isCompact: true
                 ) {
-                    store.revealInFinder(item.url)
+                    onReveal()
                 }
             }
             .frame(width: 218, alignment: .trailing)
@@ -1771,7 +1805,8 @@ private struct StorageLargeFileRow: View {
 // MARK: - Contextual Storage Inspector Sidebar
 
 struct StorageInspectorSidebar: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    let storage: StorageStore
     let node: StorageNode
     let isLiveHoverPreview: Bool
     let parentSizeBytes: UInt64
@@ -1780,7 +1815,7 @@ struct StorageInspectorSidebar: View {
         let sharePct = min(100.0, (Double(node.sizeBytes) / Double(max(1, parentSizeBytes))) * 100.0)
         let canTrash = SafeRemediationService.isSafeToTrash(node.url) && !node.id.contains("__smaller_items__")
         let inBasket = store.isInCleanupBasket(node)
-        let isDrillable = node.isDirectory && !node.isPackage && !node.children.isEmpty && node.id != store.currentDrillNode?.id
+        let isDrillable = node.isDirectory && !node.isPackage && !node.children.isEmpty && node.id != storage.currentDrillNode?.id
         let categoryColor = MedicTheme.color(for: node.category)
 
         ScrollView {
@@ -1984,7 +2019,7 @@ struct StorageInspectorSidebar: View {
                                 urls: [node.url],
                                 estimatedSizes: [node.url: node.sizeBytes]
                             ) {
-                                store.startStorageScan(at: store.storageTargetURL)
+                                store.startStorageScan(at: storage.storageTargetURL)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -2020,7 +2055,8 @@ struct StorageInspectorSidebar: View {
 // MARK: - DaisyDisk-Style Bottom Cleanup Basket Tray
 
 struct CleanupBasketTrayView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    let storage: StorageStore
 
     var body: some View {
         VStack(spacing: 0) {
@@ -2062,7 +2098,7 @@ struct CleanupBasketTrayView: View {
                                     .strokeBorder(MedicTheme.medicalRed.opacity(0.40), lineWidth: 1)
                             )
 
-                        Text("\(store.cleanupBasket.count)")
+                        Text("\(storage.cleanupBasket.count)")
                             .font(.system(size: 9.5, weight: .bold))
                             .monospacedDigit()
                             .foregroundStyle(.white)
@@ -2077,7 +2113,7 @@ struct CleanupBasketTrayView: View {
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(MedicTheme.textPrimary)
                             .lineLimit(1)
-                        Text("\(store.cleanupBasket.count) \(store.cleanupBasket.count == 1 ? "item" : "items") · \(ByteFormatterHelper.formatBytes(store.cleanupBasketTotalBytes)) reclaimable")
+                        Text("\(storage.cleanupBasket.count) \(storage.cleanupBasket.count == 1 ? "item" : "items") · \(ByteFormatterHelper.formatBytes(storage.cleanupBasketTotalBytes)) reclaimable")
                             .font(.system(size: 11, weight: .medium))
                             .monospacedDigit()
                             .foregroundStyle(MedicTheme.textSecondary)
@@ -2089,11 +2125,11 @@ struct CleanupBasketTrayView: View {
                 // Collected Items Chip Strip
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 7) {
-                        ForEach(store.cleanupBasket) { item in
+                        ForEach(storage.cleanupBasket) { item in
                             CleanupBasketChip(
                                 item: item,
                                 onInspect: {
-                                    store.selectedStorageNode = item
+                                    storage.selectedStorageNode = item
                                 },
                                 onRemove: {
                                     store.toggleCleanupBasket(item)
@@ -2117,7 +2153,7 @@ struct CleanupBasketTrayView: View {
                     }
 
                     MedicActionButton(
-                        "Move Basket to Trash (\(ByteFormatterHelper.formatBytes(store.cleanupBasketTotalBytes)))",
+                        "Move Basket to Trash (\(ByteFormatterHelper.formatBytes(storage.cleanupBasketTotalBytes)))",
                         icon: "trash.fill",
                         tone: .medicalCrimson
                     ) {

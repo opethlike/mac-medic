@@ -453,8 +453,173 @@ runSuite("10. QA E2E storage scanner, symlink loop safety, guardrails & shortcut
     }
 }
 
+// 11. Observable State Helpers: ActionBadgeCalculator, StorageHoverDeduplicator & Equality Guards
+runSuite("11. Observable state helpers: badge caching, hover dedup & equality guards") {
+    let base = URL(fileURLWithPath: "/tmp/verify_state")
+
+    // ActionBadgeCalculator: junk threshold (< 500 MB vs >= 500 MB), checkup, orphans, broken agents, critical procs
+    let smallJunkGroup = CleanupGroup(
+        kind: .appCaches,
+        title: "Caches",
+        safetyNote: "Safe",
+        isActionableTrash: true,
+        items: [
+            CleanupItem(url: base.appendingPathComponent("a"), name: "a", subtitle: "Cache", sizeBytes: 499_999_999)
+        ]
+    )
+    let largeJunkGroup = CleanupGroup(
+        kind: .appCaches,
+        title: "Caches",
+        safetyNote: "Safe",
+        isActionableTrash: true,
+        items: [
+            CleanupItem(url: base.appendingPathComponent("b"), name: "b", subtitle: "Cache", sizeBytes: 500_000_000)
+        ]
+    )
+    let orphan = OrphanedLeftover(
+        domainName: "com.deleted.app",
+        locationKind: "Application Support",
+        url: base.appendingPathComponent("orphan"),
+        sizeBytes: 12_000_000
+    )
+    let brokenAgent = LaunchAgentItem(
+        label: "com.broken.agent",
+        plistURL: base.appendingPathComponent("com.broken.agent.plist"),
+        scope: .userAgent,
+        programPath: "/nonexistent/bin",
+        runAtLoad: true,
+        keepAlive: false,
+        isEnabled: true,
+        isRunningNow: false,
+        isBrokenTarget: true,
+        vendorName: "Broken"
+    )
+    let healthyAgent = LaunchAgentItem(
+        label: "com.ok.agent",
+        plistURL: base.appendingPathComponent("com.ok.agent.plist"),
+        scope: .userAgent,
+        programPath: "/usr/bin/true",
+        runAtLoad: true,
+        keepAlive: false,
+        isEnabled: true,
+        isRunningNow: true,
+        isBrokenTarget: false,
+        vendorName: "Ok"
+    )
+    let criticalProc = ProcessRecord(
+        pid: 4001,
+        ppid: 1,
+        name: "RunawayApp",
+        executablePath: "/Applications/RunawayApp.app/Contents/MacOS/RunawayApp",
+        isGUIApp: true,
+        cpuPercent: 95.0,
+        residentBytes: 2_500_000_000,
+        threadCount: 16,
+        uid: 501,
+        impact: .critical,
+        isProtectedSystemProcess: false
+    )
+    let quietProc = ProcessRecord(
+        pid: 4002,
+        ppid: 1,
+        name: "QuietApp",
+        executablePath: "/Applications/QuietApp.app/Contents/MacOS/QuietApp",
+        isGUIApp: true,
+        cpuPercent: 2.0,
+        residentBytes: 100_000_000,
+        threadCount: 4,
+        uid: 501,
+        impact: .healthy,
+        isProtectedSystemProcess: false
+    )
+    let sampleReport = CheckupReport(
+        healthScore: 78,
+        headline: "Attention Recommended",
+        narrativeRx: "Test",
+        severity: .warning,
+        prescriptions: [
+            PrescriptionItem(
+                id: "rx.test",
+                title: "Test Rx",
+                diagnosis: "Summary",
+                actionLabel: "Fix",
+                targetSection: .cleanup,
+                severity: .warning
+            )
+        ]
+    )
+
+    let belowThresholdBadges = ActionBadgeCalculator.compute(
+        checkupReport: sampleReport,
+        cleanupGroups: [smallJunkGroup],
+        orphanedLeftovers: [orphan],
+        launchAgents: [brokenAgent, healthyAgent],
+        processes: [criticalProc, quietProc]
+    )
+    expect(belowThresholdBadges[.checkup] == 1, "Expected 1 checkup badge, got \(String(describing: belowThresholdBadges[.checkup]))")
+    expect(belowThresholdBadges[.cleanup] == nil, "Expected nil cleanup badge below 500 MB threshold")
+    expect(belowThresholdBadges[.applications] == 1, "Expected 1 applications orphan badge")
+    expect(belowThresholdBadges[.startup] == 1, "Expected 1 broken startup agent badge")
+    expect(belowThresholdBadges[.processes] == 1, "Expected 1 critical process badge")
+
+    let aboveThresholdBadges = ActionBadgeCalculator.compute(
+        checkupReport: sampleReport,
+        cleanupGroups: [largeJunkGroup],
+        orphanedLeftovers: [orphan],
+        launchAgents: [brokenAgent, healthyAgent],
+        processes: [criticalProc, quietProc]
+    )
+    expect(aboveThresholdBadges[.cleanup] == 1, "Expected cleanup badge == 1 at >= 500 MB threshold")
+
+    // ActionBadgeCalculator.updateIfChanged equality guard
+    var cachedBadges: [MedicSection: Int] = belowThresholdBadges
+    expect(!ActionBadgeCalculator.updateIfChanged(&cachedBadges, with: belowThresholdBadges), "Unchanged badges must not trigger mutation")
+    expect(ActionBadgeCalculator.updateIfChanged(&cachedBadges, with: aboveThresholdBadges), "Changed badges must trigger mutation")
+    expect(cachedBadges == aboveThresholdBadges, "Cached badges should equal updated badges")
+
+    // StorageHoverDeduplicator
+    let nodeA = StorageNode(url: base.appendingPathComponent("A"), name: "A", sizeBytes: 100, isDirectory: true)
+    let nodeB = StorageNode(url: base.appendingPathComponent("B"), name: "B", sizeBytes: 200, isDirectory: true)
+    var hovered: StorageNode? = nil
+    expect(!StorageHoverDeduplicator.apply(nil, to: &hovered), "nil -> nil hover should be deduplicated")
+    expect(StorageHoverDeduplicator.apply(nodeA, to: &hovered), "nil -> A hover should update")
+    expect(hovered?.id == nodeA.id, "Hovered node should be A")
+    expect(!StorageHoverDeduplicator.apply(nodeA, to: &hovered), "A -> A hover should be deduplicated")
+    expect(StorageHoverDeduplicator.apply(nodeB, to: &hovered), "A -> B hover should update")
+    expect(hovered?.id == nodeB.id, "Hovered node should be B")
+    expect(StorageHoverDeduplicator.apply(nil, to: &hovered), "B -> nil hover should update")
+    expect(hovered == nil, "Hovered node should be cleared to nil")
+
+    // Equatable check for CheckupReport & batch-quit PID set pruning
+    let report1 = PrescriptionEngine.evaluate(
+        vitals: SystemVitalsSnapshot(),
+        battery: BatteryVitals(),
+        processes: [quietProc],
+        cleanupGroups: [],
+        orphans: [],
+        launchAgents: []
+    )
+    let report2 = PrescriptionEngine.evaluate(
+        vitals: SystemVitalsSnapshot(),
+        battery: BatteryVitals(),
+        processes: [quietProc],
+        cleanupGroups: [],
+        orphans: [],
+        launchAgents: []
+    )
+    expect(report1 == report2, "Identical CheckupReport evaluations must be Equatable-equal")
+
+    let selectedPIDs: Set<Int32> = [4001, 4002]
+    let aliveAll: Set<Int32> = [4001, 4002, 4003]
+    let prunedUnchanged = selectedPIDs.intersection(aliveAll)
+    expect(prunedUnchanged == selectedPIDs, "PID pruning with all selected PIDs alive should be equal")
+    let aliveSubset: Set<Int32> = [4001]
+    let prunedChanged = selectedPIDs.intersection(aliveSubset)
+    expect(prunedChanged != selectedPIDs && prunedChanged == [4001], "PID pruning after process exit should drop dead PID")
+}
+
 if failures.isEmpty {
-    print("\nALL 10 VERIFICATION SUITES PASSED.")
+    print("\nALL 11 VERIFICATION SUITES PASSED.")
     exit(0)
 } else {
     fputs("\nVERIFICATION FAILED WITH \(failures.count) FAILURE(S).\n", stderr)

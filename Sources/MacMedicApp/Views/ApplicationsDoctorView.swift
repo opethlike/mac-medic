@@ -2,15 +2,16 @@ import SwiftUI
 import MacMedicCore
 
 struct ApplicationsDoctorView: View {
-    @ObservedObject var store: MedicStore
+    let store: MedicStore
+    @Bindable var applications: ApplicationsStore
 
     private var filteredApps: [InstalledAppFootprint] {
-        let q = store.appSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return store.installedApps.filter { app in
-            if store.appOnlyRosetta && app.architecture != .intelRosetta {
+        let q = applications.appSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return applications.installedApps.filter { app in
+            if applications.appOnlyRosetta && app.architecture != .intelRosetta {
                 return false
             }
-            switch store.appSizeOrUsageFilter {
+            switch applications.appSizeOrUsageFilter {
             case 1: // Large > 500 MB
                 if app.totalBytes < 500_000_000 { return false }
             case 2: // Unused 90d+
@@ -26,17 +27,17 @@ struct ApplicationsDoctorView: View {
     }
 
     private var inspectedApp: InstalledAppFootprint? {
-        if let id = store.selectedAppID, let found = filteredApps.first(where: { $0.id == id }) {
+        if let id = applications.selectedAppID, let found = filteredApps.first(where: { $0.id == id }) {
             return found
         }
-        if let id = store.selectedAppID, let found = store.installedApps.first(where: { $0.id == id }) {
+        if let id = applications.selectedAppID, let found = applications.installedApps.first(where: { $0.id == id }) {
             return found
         }
-        return filteredApps.first ?? store.installedApps.first
+        return filteredApps.first ?? applications.installedApps.first
     }
 
     private var batchSelectedApps: [InstalledAppFootprint] {
-        store.installedApps.filter { store.selectedBatchAppIDs.contains($0.id) && !$0.isAppleSystemApp }
+        applications.installedApps.filter { applications.selectedBatchAppIDs.contains($0.id) && !$0.isAppleSystemApp }
     }
 
     private var batchSelectedTotalBytes: UInt64 {
@@ -50,7 +51,7 @@ struct ApplicationsDoctorView: View {
                 .fill(MedicTheme.hairline)
                 .frame(height: 1)
 
-            if store.isScanningApps && store.installedApps.isEmpty {
+            if applications.isScanningApps && applications.installedApps.isEmpty {
                 VStack(spacing: 12) {
                     ProgressView().controlSize(.large)
                     Text("Inspecting installed apps, ~/Library data, and leftovers…")
@@ -58,14 +59,14 @@ struct ApplicationsDoctorView: View {
                         .foregroundStyle(MedicTheme.textSecondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if store.appsTabIndex == 0 {
+            } else if applications.appsTabIndex == 0 {
                 uninstallerWorkbenchView
             } else {
                 orphanedLeftoversView
             }
         }
         .onAppear {
-            if store.selectedAppID == nil, let first = store.installedApps.first {
+            if applications.selectedAppID == nil, let first = applications.installedApps.first {
                 store.selectAppForInspection(first)
             }
         }
@@ -74,18 +75,18 @@ struct ApplicationsDoctorView: View {
     // MARK: - Top Header Bar
 
     private var topHeaderBar: some View {
-        let totalAppsFootprint = store.installedApps.reduce(UInt64(0)) { $0 &+ $1.totalBytes }
-        let totalOrphans = store.orphanedLeftovers.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
+        let totalAppsFootprint = applications.installedApps.reduce(UInt64(0)) { $0 &+ $1.totalBytes }
+        let totalOrphans = applications.orphanedLeftovers.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
 
         return VStack(spacing: 10) {
             HStack(spacing: 12) {
                 // Segmented Switch: Installed Apps | Deleted App Leftovers
                 HStack(spacing: 3) {
-                    tabButton("Installed Apps (\(store.installedApps.count))", index: 0)
+                    tabButton("Installed Apps (\(applications.installedApps.count))", index: 0)
                     tabButton(
-                        "Deleted App Leftovers (\(store.orphanedLeftovers.count))",
+                        "Deleted App Leftovers (\(applications.orphanedLeftovers.count))",
                         index: 1,
-                        highlightWarn: !store.orphanedLeftovers.isEmpty
+                        highlightWarn: !applications.orphanedLeftovers.isEmpty
                     )
                 }
                 .padding(3)
@@ -98,17 +99,17 @@ struct ApplicationsDoctorView: View {
                         .strokeBorder(MedicTheme.hairline, lineWidth: 1)
                 )
 
-                if store.appsTabIndex == 0 {
+                if applications.appsTabIndex == 0 {
                     HStack(spacing: 7) {
                         Image(systemName: "magnifyingglass")
                             .font(.system(size: 11.5, weight: .medium))
                             .foregroundStyle(MedicTheme.textSecondary)
-                        TextField("Search apps…", text: $store.appSearch)
+                        TextField("Search apps…", text: $applications.appSearch)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5))
-                        if !store.appSearch.isEmpty {
+                        if !applications.appSearch.isEmpty {
                             Button {
-                                store.appSearch = ""
+                                applications.appSearch = ""
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 11))
@@ -132,7 +133,7 @@ struct ApplicationsDoctorView: View {
 
                 Spacer()
 
-                if store.appsTabIndex == 0 && !batchSelectedApps.isEmpty {
+                if applications.appsTabIndex == 0 && !batchSelectedApps.isEmpty {
                     MedicActionButton(
                         "Uninstall \(batchSelectedApps.count) App\(batchSelectedApps.count == 1 ? "" : "s") (\(ByteFormatterHelper.formatBytes(batchSelectedTotalBytes)))",
                         icon: "trash.fill",
@@ -142,7 +143,7 @@ struct ApplicationsDoctorView: View {
                         store.promptBatchUninstallSelectedApps()
                     }
                 } else {
-                    Text(store.appsTabIndex == 0
+                    Text(applications.appsTabIndex == 0
                          ? "Total Footprint: \(ByteFormatterHelper.formatBytes(totalAppsFootprint))"
                          : "Leftover Clutter: \(ByteFormatterHelper.formatBytes(totalOrphans))")
                         .font(.system(size: 12, weight: .semibold))
@@ -155,7 +156,7 @@ struct ApplicationsDoctorView: View {
                 }
             }
 
-            if store.appsTabIndex == 0 {
+            if applications.appsTabIndex == 0 {
                 filterStrip
             }
         }
@@ -165,12 +166,12 @@ struct ApplicationsDoctorView: View {
     }
 
     private var filterStrip: some View {
-        let largeCount = store.installedApps.filter { $0.totalBytes >= 500_000_000 }.count
-        let unusedCount = store.installedApps.filter { ($0.daysSinceOpened ?? 0) >= 90 }.count
-        let rosettaCount = store.installedApps.filter { $0.architecture == .intelRosetta }.count
+        let largeCount = applications.installedApps.filter { $0.totalBytes >= 500_000_000 }.count
+        let unusedCount = applications.installedApps.filter { ($0.daysSinceOpened ?? 0) >= 90 }.count
+        let rosettaCount = applications.installedApps.filter { $0.architecture == .intelRosetta }.count
 
         return HStack(spacing: 8) {
-            filterChip("All", count: store.installedApps.count, tag: 0)
+            filterChip("All", count: applications.installedApps.count, tag: 0)
             filterChip("Large > 500 MB", count: largeCount, tag: 1)
             filterChip("Unused 90d+", count: unusedCount, tag: 2, accentColor: MedicTheme.amber)
             filterChip("Intel / Rosetta", count: rosettaCount, tag: 3, accentColor: MedicTheme.coral)
@@ -186,10 +187,10 @@ struct ApplicationsDoctorView: View {
     }
 
     private func filterChip(_ title: String, count: Int, tag: Int, accentColor: Color = MedicTheme.cyan) -> some View {
-        let active = store.appSizeOrUsageFilter == tag
+        let active = applications.appSizeOrUsageFilter == tag
         return Button {
-            store.appSizeOrUsageFilter = tag
-            store.appOnlyRosetta = (tag == 3)
+            applications.appSizeOrUsageFilter = tag
+            applications.appOnlyRosetta = (tag == 3)
         } label: {
             HStack(spacing: 5) {
                 Text(title)
@@ -220,9 +221,9 @@ struct ApplicationsDoctorView: View {
     }
 
     private func tabButton(_ title: String, index: Int, highlightWarn: Bool = false) -> some View {
-        let active = store.appsTabIndex == index
+        let active = applications.appsTabIndex == index
         return Button {
-            store.appsTabIndex = index
+            applications.appsTabIndex = index
         } label: {
             HStack(spacing: 6) {
                 if highlightWarn {
@@ -266,11 +267,11 @@ struct ApplicationsDoctorView: View {
                             Text("No apps match this filter.")
                                 .font(.system(size: 13.5, weight: .medium))
                                 .foregroundStyle(MedicTheme.textSecondary)
-                            if store.appSizeOrUsageFilter != 0 || !store.appSearch.isEmpty {
+                            if applications.appSizeOrUsageFilter != 0 || !applications.appSearch.isEmpty {
                                 MedicActionButton("Show All Apps", tone: .subtle, isCompact: true) {
-                                    store.appSizeOrUsageFilter = 0
-                                    store.appOnlyRosetta = false
-                                    store.appSearch = ""
+                                    applications.appSizeOrUsageFilter = 0
+                                    applications.appOnlyRosetta = false
+                                    applications.appSearch = ""
                                 }
                             }
                         }
@@ -319,7 +320,7 @@ struct ApplicationsDoctorView: View {
 
     private func appMasterRow(_ app: InstalledAppFootprint, maxBytes: UInt64) -> some View {
         let isInspected = inspectedApp?.id == app.id
-        let isBatchChecked = store.selectedBatchAppIDs.contains(app.id)
+        let isBatchChecked = applications.selectedBatchAppIDs.contains(app.id)
         let scale = Double(app.totalBytes) / Double(maxBytes)
         let bundleShare = app.totalBytes > 0 ? Double(app.appBundleBytes) / Double(app.totalBytes) : 0
         let supportShare = app.totalBytes > 0 ? Double(app.supportAndContainerBytes) / Double(app.totalBytes) : 0
@@ -335,9 +336,9 @@ struct ApplicationsDoctorView: View {
             } else {
                 MedicCheckButton(isChecked: isBatchChecked) {
                     if isBatchChecked {
-                        store.selectedBatchAppIDs.remove(app.id)
+                        applications.selectedBatchAppIDs.remove(app.id)
                     } else {
-                        store.selectedBatchAppIDs.insert(app.id)
+                        applications.selectedBatchAppIDs.insert(app.id)
                     }
                 }
             }
@@ -449,7 +450,7 @@ struct ApplicationsDoctorView: View {
 
     private func uninstallerInspector(for app: InstalledAppFootprint) -> some View {
         let files = effectiveAssociatedFiles(for: app)
-        let selectedFiles = files.filter { store.selectedUninstallFilePaths.contains($0.url.path) }
+        let selectedFiles = files.filter { applications.selectedUninstallFilePaths.contains($0.url.path) }
         let selectedBytes = selectedFiles.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
         let hasNonBundleFiles = files.contains { $0.kind != .appBundle }
         let hasCacheFiles = files.contains { $0.kind == .cachesAndLogs }
@@ -508,9 +509,9 @@ struct ApplicationsDoctorView: View {
                     let allChecked = !files.isEmpty && selectedFiles.count == files.count
                     Button {
                         if allChecked {
-                            store.selectedUninstallFilePaths.removeAll()
+                            applications.selectedUninstallFilePaths.removeAll()
                         } else {
-                            store.selectedUninstallFilePaths = Set(files.map(\.url.path))
+                            applications.selectedUninstallFilePaths = Set(files.map(\.url.path))
                         }
                     } label: {
                         Text(allChecked ? "Uncheck All" : "Check All")
@@ -614,7 +615,7 @@ struct ApplicationsDoctorView: View {
     }
 
     private func associatedFileGroupCard(kind: AppFileKind, files: [AssociatedAppFile], isProtected: Bool) -> some View {
-        let isCollapsed = store.collapsedAppFileKinds.contains(kind)
+        let isCollapsed = applications.collapsedAppFileKinds.contains(kind)
         let groupBytes = files.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
         let kindColor = colorForFileKind(kind)
 
@@ -622,9 +623,9 @@ struct ApplicationsDoctorView: View {
             Button {
                 withAnimation(.easeOut(duration: 0.16)) {
                     if isCollapsed {
-                        store.collapsedAppFileKinds.remove(kind)
+                        applications.collapsedAppFileKinds.remove(kind)
                     } else {
-                        store.collapsedAppFileKinds.insert(kind)
+                        applications.collapsedAppFileKinds.insert(kind)
                     }
                 }
             } label: {
@@ -672,7 +673,7 @@ struct ApplicationsDoctorView: View {
 
                 VStack(spacing: 0) {
                     ForEach(Array(files.enumerated()), id: \.element.id) { idx, file in
-                        let checked = store.selectedUninstallFilePaths.contains(file.url.path)
+                        let checked = applications.selectedUninstallFilePaths.contains(file.url.path)
                         HStack(spacing: 9) {
                             if isProtected {
                                 Image(systemName: "lock.fill")
@@ -740,7 +741,7 @@ struct ApplicationsDoctorView: View {
     // MARK: - Deleted App Leftovers Tab
 
     private var orphanedLeftoversView: some View {
-        let selected = store.orphanedLeftovers.filter { store.selectedOrphanPaths.contains($0.id) }
+        let selected = applications.orphanedLeftovers.filter { applications.selectedOrphanPaths.contains($0.id) }
         let selectedTotal = selected.reduce(UInt64(0)) { $0 &+ $1.sizeBytes }
 
         return VStack(spacing: 0) {
@@ -783,7 +784,7 @@ struct ApplicationsDoctorView: View {
                 .fill(MedicTheme.hairline)
                 .frame(height: 1)
 
-            if store.orphanedLeftovers.isEmpty {
+            if applications.orphanedLeftovers.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "checkmark.seal.fill")
                         .font(.system(size: 32))
@@ -799,14 +800,14 @@ struct ApplicationsDoctorView: View {
             } else {
                 ScrollView {
                     VStack(spacing: 0) {
-                        ForEach(Array(store.orphanedLeftovers.enumerated()), id: \.element.id) { idx, orphan in
-                            let checked = store.selectedOrphanPaths.contains(orphan.id)
+                        ForEach(Array(applications.orphanedLeftovers.enumerated()), id: \.element.id) { idx, orphan in
+                            let checked = applications.selectedOrphanPaths.contains(orphan.id)
                             HStack(spacing: 14) {
                                 MedicCheckButton(isChecked: checked) {
                                     if checked {
-                                        store.selectedOrphanPaths.remove(orphan.id)
+                                        applications.selectedOrphanPaths.remove(orphan.id)
                                     } else {
-                                        store.selectedOrphanPaths.insert(orphan.id)
+                                        applications.selectedOrphanPaths.insert(orphan.id)
                                     }
                                 }
 
@@ -847,7 +848,7 @@ struct ApplicationsDoctorView: View {
                             .padding(.horizontal, 16)
                             .padding(.vertical, 12)
 
-                            if idx < store.orphanedLeftovers.count - 1 {
+                            if idx < applications.orphanedLeftovers.count - 1 {
                                 Rectangle()
                                     .fill(MedicTheme.hairline)
                                     .frame(height: 1)
