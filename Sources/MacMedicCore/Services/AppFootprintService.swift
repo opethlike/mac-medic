@@ -13,43 +13,198 @@ public final class AppFootprintService {
         "com.macmedic.app"
     ]
 
+    private struct AppMetadata {
+        let name: String
+        let cfBundleName: String?
+        let bundleID: String
+        let version: String
+        let executable: String?
+    }
+
+    private struct IndexedApp {
+        let url: URL
+        let resolvedPath: String
+        let meta: AppMetadata
+        let bundleIDLower: String
+        let appNameLower: String
+        let normalizedNames: Set<String>
+    }
+
+    private enum MatchMode {
+        case standard
+        case strictBundleID
+        case groupContainer
+    }
+
+    private enum MatchKind: Int, Comparable {
+        case appName = 1
+        case bundleIDPrefix = 2
+        case bundleIDExact = 3
+
+        static func < (lhs: MatchKind, rhs: MatchKind) -> Bool {
+            lhs.rawValue < rhs.rawValue
+        }
+    }
+
+    private struct MatchScore: Comparable {
+        let kind: MatchKind
+        let matchedLength: Int
+
+        static func < (lhs: MatchScore, rhs: MatchScore) -> Bool {
+            if lhs.kind != rhs.kind {
+                return lhs.kind < rhs.kind
+            }
+            return lhs.matchedLength < rhs.matchedLength
+        }
+    }
+
     public init() {}
 
-    public func scanAppsAndOrphans() async -> (apps: [InstalledAppFootprint], orphans: [OrphanedLeftover]) {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser
+    /// Validates that a bundle identifier has a strict reverse-DNS structure:
+    /// at least 3 non-empty dot-separated segments (at least 2 dots), containing only
+    /// ASCII alphanumeric characters, hyphens, and underscores.
+    public static func isValidReverseDNSBundleID(_ bundleID: String) -> Bool {
+        let lower = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        let segments = lower.split(separator: ".", omittingEmptySubsequences: false)
+        guard segments.count >= 3 else { return false }
+        for segment in segments {
+            guard !segment.isEmpty else { return false }
+            for scalar in segment.unicodeScalars {
+                let v = scalar.value
+                let isLowerAlpha = (0x61...0x7A).contains(v)
+                let isDigit = (0x30...0x39).contains(v)
+                let isAllowedPunct = (v == 0x2D || v == 0x5F) // '-' or '_'
+                if !(isLowerAlpha || isDigit || isAllowedPunct) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
 
-        let appRoots = [
+    /// Validates that a bundle identifier is eligible to match third-party `~/Library` entries:
+    /// strict 3+ segment reverse-DNS structure and not an Apple or protected/CLI domain.
+    public static func isValidMatchableBundleID(_ bundleID: String) -> Bool {
+        let lower = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard isValidReverseDNSBundleID(lower) else { return false }
+        if lower == "com.apple"
+            || lower.hasPrefix("com.apple.")
+            || lower == "group.com.apple"
+            || lower.hasPrefix("group.com.apple.") {
+            return false
+        }
+        if protectedOrCLIDomains.contains(where: { lower == $0 || lower.hasPrefix("\($0).") }) {
+            return false
+        }
+        return true
+    }
+
+    private static func isProtectedEntryName(_ entryNameLower: String) -> Bool {
+        if entryNameLower == "com.apple"
+            || entryNameLower.hasPrefix("com.apple.")
+            || entryNameLower == "group.com.apple"
+            || entryNameLower.hasPrefix("group.com.apple.") {
+            return true
+        }
+        for domain in protectedOrCLIDomains {
+            if entryNameLower == domain
+                || entryNameLower.hasPrefix("\(domain).")
+                || entryNameLower == "group.\(domain)"
+                || entryNameLower.hasPrefix("group.\(domain).")
+                || entryNameLower.hasSuffix(".\(domain)")
+                || entryNameLower.contains(".\(domain).") {
+                return true
+            }
+        }
+        return false
+    }
+
+    public func scanAppsAndOrphans(
+        homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser,
+        appRoots: [URL]? = nil,
+        systemAppRoots: [URL]? = nil
+    ) async -> (apps: [InstalledAppFootprint], orphans: [OrphanedLeftover]) {
+        let fm = FileManager.default
+        let home = homeDirectory
+
+        let effectiveAppRoots = appRoots ?? [
             URL(fileURLWithPath: "/Applications"),
             home.appendingPathComponent("Applications")
         ]
-        let systemAppRoots = [
+        let effectiveSystemAppRoots = systemAppRoots ?? [
             URL(fileURLWithPath: "/System/Applications"),
             URL(fileURLWithPath: "/System/Library/CoreServices")
         ]
 
         var allInstalledBundleIDs: Set<String> = []
         var allInstalledNamesLower: Set<String> = []
-        var discoveredAppURLs: [URL] = []
+        var bundleIDCounts: [String: Int] = [:]
+        var appNameCounts: [String: Int] = [:]
+        var indexedUserApps: [IndexedApp] = []
+        var allIndexedApps: [IndexedApp] = []
+        var seenResolvedAppPaths: Set<String> = []
 
-        for dir in appRoots {
+        func buildIndexedApp(from appURL: URL) -> IndexedApp? {
+            let resolvedPath = appURL.standardizedFileURL.resolvingSymlinksInPath().path
+            guard seenResolvedAppPaths.insert(resolvedPath).inserted else { return nil }
+            guard let meta = readAppMetadata(appURL: appURL) else { return nil }
+            let bidLower = meta.bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let nameLower = meta.name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            var normalizedNames: Set<String> = []
+            if !nameLower.isEmpty { normalizedNames.insert(nameLower) }
+            if let cfName = meta.cfBundleName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !cfName.isEmpty {
+                normalizedNames.insert(cfName)
+            }
+            let fileBaseName = appURL.deletingPathExtension().lastPathComponent
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !fileBaseName.isEmpty { normalizedNames.insert(fileBaseName) }
+
+            return IndexedApp(
+                url: appURL,
+                resolvedPath: resolvedPath,
+                meta: meta,
+                bundleIDLower: bidLower,
+                appNameLower: nameLower,
+                normalizedNames: normalizedNames
+            )
+        }
+
+        // Pre-index all user/Applications apps before matching any ~/Library entries
+        for dir in effectiveAppRoots {
             if let contents = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
                 for item in contents where item.pathExtension.lowercased() == "app" {
-                    discoveredAppURLs.append(item)
+                    if let indexed = buildIndexedApp(from: item) {
+                        indexedUserApps.append(indexed)
+                        allIndexedApps.append(indexed)
+                    }
                 }
             }
         }
 
-        for dir in systemAppRoots {
+        // Pre-index all system apps
+        for dir in effectiveSystemAppRoots {
             if let contents = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles]) {
                 for item in contents where item.pathExtension.lowercased() == "app" {
-                    if let meta = readAppMetadata(appURL: item) {
-                        let bid = meta.bundleID.lowercased()
-                        let nm = meta.name.lowercased()
-                        if !bid.isEmpty { allInstalledBundleIDs.insert(bid) }
-                        if !nm.isEmpty { allInstalledNamesLower.insert(nm) }
+                    if let indexed = buildIndexedApp(from: item) {
+                        allIndexedApps.append(indexed)
                     }
                 }
+            }
+        }
+
+        // Populate global identifier/name indices and collision frequency tables
+        for indexed in allIndexedApps {
+            if !indexed.bundleIDLower.isEmpty {
+                bundleIDCounts[indexed.bundleIDLower, default: 0] += 1
+                if Self.isValidReverseDNSBundleID(indexed.bundleIDLower) {
+                    allInstalledBundleIDs.insert(indexed.bundleIDLower)
+                }
+            }
+            for nm in indexed.normalizedNames {
+                appNameCounts[nm, default: 0] += 1
+                allInstalledNamesLower.insert(nm)
             }
         }
 
@@ -79,21 +234,24 @@ public final class AppFootprintService {
 
         var apps: [InstalledAppFootprint] = []
 
-        for appURL in discoveredAppURLs {
+        for indexed in indexedUserApps {
             if Task.isCancelled { break }
-            guard let meta = readAppMetadata(appURL: appURL) else { continue }
-            let bidLower = meta.bundleID.lowercased()
-            let nameLower = meta.name.lowercased()
-            if !bidLower.isEmpty { allInstalledBundleIDs.insert(bidLower) }
-            if !nameLower.isEmpty { allInstalledNamesLower.insert(nameLower) }
+            let appURL = indexed.url
+            let meta = indexed.meta
+            let bidLower = indexed.bundleIDLower
+            let nameLower = indexed.appNameLower
 
             let bundleBytes = SafeRemediationService.allocatedSize(of: appURL)
             let arch = detectArchitecture(appURL: appURL, executableName: meta.executable)
-            let resolvedPath = appURL.standardizedFileURL.resolvingSymlinksInPath().path
             let isAppleSystemApp = appURL.path.hasPrefix("/System/")
-                || resolvedPath.hasPrefix("/System/")
+                || indexed.resolvedPath.hasPrefix("/System/")
                 || bidLower == "com.macmedic.app"
                 || appURL.lastPathComponent.lowercased() == "mac medic.app"
+
+            let canMatchBundleID = Self.isValidMatchableBundleID(bidLower)
+                && (bundleIDCounts[bidLower, default: 0] <= 1)
+            let canMatchAppName = !nameLower.isEmpty
+                && (appNameCounts[nameLower, default: 0] <= 1)
 
             var supportBytes: UInt64 = 0
             var cacheBytes: UInt64 = 0
@@ -107,8 +265,14 @@ public final class AppFootprintService {
             // 1. App Data & Containers (Application Support, Containers, Group Containers)
             for url in supportEntries + containerEntries {
                 let entryName = url.lastPathComponent.lowercased()
-                if matchesApp(entryName: entryName, bundleIDLower: bidLower, appNameLower: nameLower),
-                   seenPaths.insert(url.path).inserted {
+                if matchesOwnedEntry(
+                    entryName: entryName,
+                    mode: .standard,
+                    current: indexed,
+                    canMatchBundleID: canMatchBundleID,
+                    canMatchAppName: canMatchAppName,
+                    allInstalledApps: allIndexedApps
+                ), seenPaths.insert(url.path).inserted {
                     let sz = SafeRemediationService.allocatedSize(of: url)
                     supportBytes &+= sz
                     relatedPaths.append(url)
@@ -117,8 +281,14 @@ public final class AppFootprintService {
             }
             for url in groupContainerEntries {
                 let entryName = url.lastPathComponent.lowercased()
-                if matchesGroupContainer(entryName: entryName, bundleIDLower: bidLower, appNameLower: nameLower),
-                   seenPaths.insert(url.path).inserted {
+                if matchesOwnedEntry(
+                    entryName: entryName,
+                    mode: .groupContainer,
+                    current: indexed,
+                    canMatchBundleID: canMatchBundleID,
+                    canMatchAppName: canMatchAppName,
+                    allInstalledApps: allIndexedApps
+                ), seenPaths.insert(url.path).inserted {
                     let sz = SafeRemediationService.allocatedSize(of: url)
                     supportBytes &+= sz
                     relatedPaths.append(url)
@@ -129,8 +299,14 @@ public final class AppFootprintService {
             // 2. Caches & Logs (Caches, Logs, HTTPStorages, WebKit)
             for url in cacheEntries + logEntries + httpStorageEntries + webKitEntries {
                 let entryName = url.lastPathComponent.lowercased()
-                if matchesApp(entryName: entryName, bundleIDLower: bidLower, appNameLower: nameLower),
-                   seenPaths.insert(url.path).inserted {
+                if matchesOwnedEntry(
+                    entryName: entryName,
+                    mode: .standard,
+                    current: indexed,
+                    canMatchBundleID: canMatchBundleID,
+                    canMatchAppName: canMatchAppName,
+                    allInstalledApps: allIndexedApps
+                ), seenPaths.insert(url.path).inserted {
                     let sz = SafeRemediationService.allocatedSize(of: url)
                     cacheBytes &+= sz
                     cachePaths.append(url)
@@ -141,8 +317,14 @@ public final class AppFootprintService {
             // 3. Preferences & Saved State
             for url in preferenceEntries where url.pathExtension.lowercased() == "plist" {
                 let entryName = url.deletingPathExtension().lastPathComponent.lowercased()
-                if matchesBundleIDStrict(entryName: entryName, bundleIDLower: bidLower),
-                   seenPaths.insert(url.path).inserted {
+                if matchesOwnedEntry(
+                    entryName: entryName,
+                    mode: .strictBundleID,
+                    current: indexed,
+                    canMatchBundleID: canMatchBundleID,
+                    canMatchAppName: false,
+                    allInstalledApps: allIndexedApps
+                ), seenPaths.insert(url.path).inserted {
                     let sz = SafeRemediationService.allocatedSize(of: url)
                     supportBytes &+= sz
                     relatedPaths.append(url)
@@ -151,8 +333,14 @@ public final class AppFootprintService {
             }
             for url in savedStateEntries {
                 let entryName = url.lastPathComponent.lowercased()
-                if matchesApp(entryName: entryName, bundleIDLower: bidLower, appNameLower: nameLower),
-                   seenPaths.insert(url.path).inserted {
+                if matchesOwnedEntry(
+                    entryName: entryName,
+                    mode: .standard,
+                    current: indexed,
+                    canMatchBundleID: canMatchBundleID,
+                    canMatchAppName: canMatchAppName,
+                    allInstalledApps: allIndexedApps
+                ), seenPaths.insert(url.path).inserted {
                     let sz = SafeRemediationService.allocatedSize(of: url)
                     supportBytes &+= sz
                     relatedPaths.append(url)
@@ -163,8 +351,14 @@ public final class AppFootprintService {
             // 4. Login & Background Helpers (LaunchAgents)
             for url in launchAgentEntries where url.pathExtension.lowercased() == "plist" {
                 let entryName = url.deletingPathExtension().lastPathComponent.lowercased()
-                if matchesBundleIDStrict(entryName: entryName, bundleIDLower: bidLower),
-                   seenPaths.insert(url.path).inserted {
+                if matchesOwnedEntry(
+                    entryName: entryName,
+                    mode: .strictBundleID,
+                    current: indexed,
+                    canMatchBundleID: canMatchBundleID,
+                    canMatchAppName: false,
+                    allInstalledApps: allIndexedApps
+                ), seenPaths.insert(url.path).inserted {
                     let sz = SafeRemediationService.allocatedSize(of: url)
                     supportBytes &+= sz
                     relatedPaths.append(url)
@@ -254,60 +448,205 @@ public final class AppFootprintService {
         )) ?? []
     }
 
-    private func matchesApp(entryName: String, bundleIDLower: String, appNameLower: String) -> Bool {
-        if !bundleIDLower.isEmpty {
-            if entryName == bundleIDLower || entryName == "\(bundleIDLower).savedstate" || entryName.hasPrefix("\(bundleIDLower).") {
-                return true
+    private func matchesOwnedEntry(
+        entryName: String,
+        mode: MatchMode,
+        current: IndexedApp,
+        canMatchBundleID: Bool,
+        canMatchAppName: Bool,
+        allInstalledApps: [IndexedApp]
+    ) -> Bool {
+        guard let myScore = matchScore(
+            entryName: entryName,
+            mode: mode,
+            bundleIDLower: current.bundleIDLower,
+            appNameLower: current.appNameLower,
+            allowBundleID: canMatchBundleID,
+            allowAppName: canMatchAppName,
+            requireMatchableBundleID: true
+        ) else {
+            return false
+        }
+
+        // Exclude any entry claimed equally or more specifically by another installed app
+        for other in allInstalledApps where other.resolvedPath != current.resolvedPath {
+            if let otherScore = bestOwnershipScore(
+                entryName: entryName,
+                mode: mode,
+                app: other
+            ), otherScore >= myScore {
+                return false
             }
         }
-        if appNameLower.count >= 4 && entryName == appNameLower {
-            return true
+        return true
+    }
+
+    private func bestOwnershipScore(
+        entryName: String,
+        mode: MatchMode,
+        app: IndexedApp
+    ) -> MatchScore? {
+        var best = matchScore(
+            entryName: entryName,
+            mode: mode,
+            bundleIDLower: app.bundleIDLower,
+            appNameLower: app.appNameLower,
+            allowBundleID: true,
+            allowAppName: true,
+            requireMatchableBundleID: false
+        )
+        for altName in app.normalizedNames where altName != app.appNameLower {
+            if let altScore = matchScore(
+                entryName: entryName,
+                mode: mode,
+                bundleIDLower: "",
+                appNameLower: altName,
+                allowBundleID: false,
+                allowAppName: true,
+                requireMatchableBundleID: false
+            ) {
+                if best == nil || altScore > best! {
+                    best = altScore
+                }
+            }
         }
-        return false
+        return best
+    }
+
+    private func matchScore(
+        entryName: String,
+        mode: MatchMode,
+        bundleIDLower: String,
+        appNameLower: String,
+        allowBundleID: Bool,
+        allowAppName: Bool,
+        requireMatchableBundleID: Bool
+    ) -> MatchScore? {
+        if requireMatchableBundleID && Self.isProtectedEntryName(entryName) {
+            return nil
+        }
+
+        if allowBundleID {
+            let validBID = requireMatchableBundleID
+                ? Self.isValidMatchableBundleID(bundleIDLower)
+                : Self.isValidReverseDNSBundleID(bundleIDLower)
+            if validBID {
+                switch mode {
+                case .standard:
+                    if entryName == bundleIDLower || entryName == "\(bundleIDLower).savedstate" {
+                        return MatchScore(kind: .bundleIDExact, matchedLength: bundleIDLower.count)
+                    }
+                    if entryName.hasPrefix("\(bundleIDLower).") {
+                        return MatchScore(kind: .bundleIDPrefix, matchedLength: bundleIDLower.count)
+                    }
+                case .strictBundleID:
+                    if entryName == bundleIDLower {
+                        return MatchScore(kind: .bundleIDExact, matchedLength: bundleIDLower.count)
+                    }
+                    if entryName.hasPrefix("\(bundleIDLower).") {
+                        return MatchScore(kind: .bundleIDPrefix, matchedLength: bundleIDLower.count)
+                    }
+                case .groupContainer:
+                    if entryName == bundleIDLower
+                        || entryName == "group.\(bundleIDLower)"
+                        || entryName.hasSuffix(".\(bundleIDLower)") {
+                        return MatchScore(kind: .bundleIDExact, matchedLength: bundleIDLower.count)
+                    }
+                    if entryName.contains(".\(bundleIDLower).") {
+                        return MatchScore(kind: .bundleIDPrefix, matchedLength: bundleIDLower.count)
+                    }
+                }
+            }
+        }
+
+        if allowAppName {
+            switch mode {
+            case .standard:
+                if appNameLower.count >= 4
+                    && !Self.isValidReverseDNSBundleID(entryName)
+                    && entryName == appNameLower {
+                    return MatchScore(kind: .appName, matchedLength: appNameLower.count)
+                }
+            case .strictBundleID:
+                break
+            case .groupContainer:
+                if appNameLower.count >= 5
+                    && !Self.isValidReverseDNSBundleID(entryName)
+                    && (entryName == appNameLower || entryName.hasSuffix(".\(appNameLower)")) {
+                    return MatchScore(kind: .appName, matchedLength: appNameLower.count)
+                }
+            }
+        }
+
+        return nil
+    }
+
+    private func matchesApp(entryName: String, bundleIDLower: String, appNameLower: String) -> Bool {
+        matchScore(
+            entryName: entryName,
+            mode: .standard,
+            bundleIDLower: bundleIDLower,
+            appNameLower: appNameLower,
+            allowBundleID: true,
+            allowAppName: true,
+            requireMatchableBundleID: true
+        ) != nil
     }
 
     private func matchesBundleIDStrict(entryName: String, bundleIDLower: String) -> Bool {
-        guard !bundleIDLower.isEmpty else { return false }
-        if entryName.hasPrefix("com.apple.") && !bundleIDLower.hasPrefix("com.apple.") {
-            return false
-        }
-        return entryName == bundleIDLower || entryName.hasPrefix("\(bundleIDLower).")
+        matchScore(
+            entryName: entryName,
+            mode: .strictBundleID,
+            bundleIDLower: bundleIDLower,
+            appNameLower: "",
+            allowBundleID: true,
+            allowAppName: false,
+            requireMatchableBundleID: true
+        ) != nil
     }
 
     private func matchesGroupContainer(entryName: String, bundleIDLower: String, appNameLower: String) -> Bool {
-        if entryName.hasPrefix("group.com.apple.") && !bundleIDLower.hasPrefix("com.apple.") {
-            return false
-        }
-        if !bundleIDLower.isEmpty {
-            if entryName == bundleIDLower
-                || entryName == "group.\(bundleIDLower)"
-                || entryName.hasSuffix(".\(bundleIDLower)")
-                || entryName.contains(".\(bundleIDLower).") {
-                return true
-            }
-        }
-        if appNameLower.count >= 5 && (entryName == appNameLower || entryName.hasSuffix(".\(appNameLower)")) {
-            return true
-        }
-        return false
+        matchScore(
+            entryName: entryName,
+            mode: .groupContainer,
+            bundleIDLower: bundleIDLower,
+            appNameLower: appNameLower,
+            allowBundleID: true,
+            allowAppName: true,
+            requireMatchableBundleID: true
+        ) != nil
     }
 
-    private func readAppMetadata(appURL: URL) -> (name: String, bundleID: String, version: String, executable: String?)? {
+    private func readAppMetadata(appURL: URL) -> AppMetadata? {
         let plistURL = appURL.appendingPathComponent("Contents/Info.plist")
         guard let data = try? Data(contentsOf: plistURL),
               let dict = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else {
             let fallbackName = appURL.deletingPathExtension().lastPathComponent
-            return (fallbackName, "", "—", nil)
+            return AppMetadata(name: fallbackName, cfBundleName: nil, bundleID: "", version: "—", executable: nil)
         }
-        let name = (dict["CFBundleDisplayName"] as? String)
-            ?? (dict["CFBundleName"] as? String)
-            ?? appURL.deletingPathExtension().lastPathComponent
-        let bundleID = (dict["CFBundleIdentifier"] as? String) ?? ""
+        let cfDisplayName = (dict["CFBundleDisplayName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cfBundleName = (dict["CFBundleName"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name: String
+        if let cfDisplayName, !cfDisplayName.isEmpty {
+            name = cfDisplayName
+        } else if let cfBundleName, !cfBundleName.isEmpty {
+            name = cfBundleName
+        } else {
+            name = appURL.deletingPathExtension().lastPathComponent
+        }
+        let bundleID = ((dict["CFBundleIdentifier"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         let version = (dict["CFBundleShortVersionString"] as? String)
             ?? (dict["CFBundleVersion"] as? String)
             ?? "—"
         let executable = dict["CFBundleExecutable"] as? String
-        return (name, bundleID, version, executable)
+        return AppMetadata(
+            name: name,
+            cfBundleName: cfBundleName,
+            bundleID: bundleID,
+            version: version,
+            executable: executable
+        )
     }
 
     public func detectArchitecture(appURL: URL, executableName: String?) -> AppArchitecture {

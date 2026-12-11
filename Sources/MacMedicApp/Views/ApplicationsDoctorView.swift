@@ -579,7 +579,7 @@ struct ApplicationsDoctorView: View {
                         icon: "arrow.counterclockwise",
                         tone: .subtle,
                         isCompact: true,
-                        isDisabled: !hasNonBundleFiles
+                        isDisabled: app.isAppleSystemApp || !hasNonBundleFiles
                     ) {
                         store.promptResetApp(app)
                     }
@@ -589,7 +589,7 @@ struct ApplicationsDoctorView: View {
                         icon: "sparkles",
                         tone: .subtle,
                         isCompact: true,
-                        isDisabled: !hasCacheFiles
+                        isDisabled: app.isAppleSystemApp || !hasCacheFiles
                     ) {
                         store.promptClearAppCache(app)
                     }
