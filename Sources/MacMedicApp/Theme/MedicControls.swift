@@ -99,9 +99,7 @@ struct MedicActionButton: View {
         case .medicalCrimson:
             return .white
         case .destructive:
-            return colorScheme == .dark
-                ? Color(red: 1.0, green: 0.62, blue: 0.65)
-                : Color(red: 0.78, green: 0.14, blue: 0.20)
+            return MedicTheme.adaptiveColor(MedicPalette.destructiveForeground)
         case .subtle:
             return MedicTheme.textPrimary
         }
@@ -111,20 +109,18 @@ struct MedicActionButton: View {
         let lift = isHovered ? 0.06 : 0.0
         switch tone {
         case .primary:
+            let top = isHovered ? MedicPalette.primaryHoverTop : MedicPalette.primaryRestTop
+            let bottom = isHovered ? MedicPalette.primaryHoverBottom : MedicPalette.primaryRestBottom
             return LinearGradient(
-                colors: [
-                    Color(red: 0.165 + lift, green: 0.780 + lift * 0.5, blue: 0.620 + lift * 0.5),
-                    Color(red: 0.105 + lift * 0.6, green: 0.605 + lift * 0.5, blue: 0.475 + lift * 0.5)
-                ],
+                colors: [Color(srgb: top), Color(srgb: bottom)],
                 startPoint: .top,
                 endPoint: .bottom
             )
         case .medicalCrimson:
+            let top = isHovered ? MedicPalette.crimsonHoverTop : MedicPalette.crimsonRestTop
+            let bottom = isHovered ? MedicPalette.crimsonHoverBottom : MedicPalette.crimsonRestBottom
             return LinearGradient(
-                colors: [
-                    Color(red: 0.945 + lift * 0.5, green: 0.255 + lift, blue: 0.335 + lift),
-                    Color(red: 0.745 + lift * 0.6, green: 0.125 + lift * 0.5, blue: 0.215 + lift * 0.5)
-                ],
+                colors: [Color(srgb: top), Color(srgb: bottom)],
                 startPoint: .top,
                 endPoint: .bottom
             )
@@ -225,7 +221,10 @@ struct MedicCheckButton: View {
                     .fill(
                         isChecked
                             ? LinearGradient(
-                                colors: [MedicTheme.emerald, Color(red: 0.115, green: 0.635, blue: 0.500)],
+                                colors: [
+                                    Color(srgb: isHovered ? MedicPalette.primaryHoverTop : MedicPalette.primaryRestTop),
+                                    Color(srgb: isHovered ? MedicPalette.primaryHoverBottom : MedicPalette.primaryRestBottom)
+                                ],
                                 startPoint: .top,
                                 endPoint: .bottom
                             )
